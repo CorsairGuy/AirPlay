@@ -708,7 +708,13 @@ impl Media {
         // hlsdemux2 (YouTube casts died this way), and a 404 makes the
         // player tear its pipeline down and retry. Wait for the exchange in
         // the request instead of failing it.
-        if path == "/master.m3u8" {
+        // The wait below polls the FCUP state, but it runs on the session
+        // thread that also has to process `POST /action`. Holding that thread
+        // for the whole budget starved a slow sender's answer: the player's
+        // first request waited 10 s, the answer could not be handled, and the
+        // next request waited another 10 s (Kinopoisk). An external player
+        // retries a 404 by itself, so it must never block the exchange here.
+        if path == "/master.m3u8" && self.hls_external.is_none() {
             // Wait for the FCUP exchange: a master naming a playlist that has
             // not arrived yet is fatal for hlsdemux2. The audio deadline is
             // pumped here as well, so a rendition the sender never answers
