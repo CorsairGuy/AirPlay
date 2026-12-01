@@ -12,10 +12,30 @@ use crate::{
 
 pub const MAX_SEGMENT_BYTES: usize = 32 * 1024 * 1024;
 const MAX_DNS_ADDRESSES: usize = 32;
-const MAX_CONCURRENT_FETCHES: usize = 2;
+const MAX_CONCURRENT_FETCHES: usize = 6;
 const MAX_MASTER_DEPTH: usize = 8;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 const FETCH_TIMEOUT: Duration = Duration::from_secs(40);
+
+/// Highest-bandwidth variant in `pool`, preferring one with muxed audio.
+fn pick_variant<'a>(pool: &[(u64, &'a crate::Variant)]) -> Option<&'a crate::Variant> {
+    pool.iter()
+        .filter(|(_, variant)| variant.codecs.as_deref().is_some_and(muxed))
+        .max_by_key(|(bandwidth, _)| *bandwidth)
+        .or_else(|| pool.iter().max_by_key(|(bandwidth, _)| *bandwidth))
+        .map(|(_, variant)| *variant)
+}
+
+/// Does this CODECS value name both video and audio?
+fn muxed(codecs: &str) -> bool {
+    let video = ["avc1", "hvc1", "hev1", "vp09", "av01"]
+        .iter()
+        .any(|codec| codecs.contains(codec));
+    let audio = ["mp4a", "ac-3", "ec-3", "opus"]
+        .iter()
+        .any(|codec| codecs.contains(codec));
+    video && audio
+}
 
 #[derive(Clone)]
 pub struct Fetcher {
@@ -28,6 +48,37 @@ impl Fetcher {
     pub fn new() -> Result<Self, Error> {
         let client = reqwest::Client::builder()
             .dns_resolver(Arc::new(PublicResolver))
+            .redirect(reqwest::redirect::Policy::none())
+            .no_proxy()
+            .timeout(REQUEST_TIMEOUT)
+            // googlevideo throttles anonymous clients; the iOS media stack
+            // identifies itself and sends the YouTube referer.
+            .user_agent("AppleCoreMedia/1.0.0.23B85 (iPhone; U; CPU OS 18_1 like Mac OS X; en_us)")
+            .default_headers({
+                let mut headers = reqwest::header::HeaderMap::new();
+                headers.insert(
+                    reqwest::header::REFERER,
+                    reqwest::header::HeaderValue::from_static("https://www.youtube.com/"),
+                );
+                headers.insert(
+                    reqwest::header::ACCEPT,
+                    reqwest::header::HeaderValue::from_static("*/*"),
+                );
+                headers
+            })
+            .build()
+            .map_err(|_| Error::Fetch)?;
+        Ok(Self {
+            client,
+            in_flight: Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_FETCHES)),
+        })
+    }
+
+    /// Client for playlists served by this receiver over loopback (FCUP).
+    /// The URL is built by us, so the public-DNS guard does not apply; the
+    /// client still refuses redirects and uses no proxy.
+    pub fn for_local() -> Result<Self, Error> {
+        let client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .no_proxy()
             .timeout(REQUEST_TIMEOUT)
@@ -60,28 +111,34 @@ impl Fetcher {
         max_bandwidth: u64,
     ) -> Result<(Url, Playlist), Error> {
         let mut current = url.clone();
+        let mut rendition = None;
         for _ in 0..MAX_MASTER_DEPTH {
             let (final_url, bytes) = self.fetch_limited(&current, MAX_PLAYLIST_BYTES).await?;
-            let playlist = parse_playlist(&final_url, &bytes)?;
+            let mut playlist = parse_playlist(&final_url, &bytes)?;
+            if rendition.is_none() {
+                rendition = playlist.audio.clone();
+            }
             if playlist.variants.is_empty() {
+                if playlist.audio.is_none() {
+                    playlist.audio = rendition;
+                }
                 return Ok((final_url, playlist));
             }
-            let variant = playlist
+            // Prefer a variant that already carries audio: many services
+            // list video-only renditions and put sound in EXT-X-MEDIA.
+            let candidates: Vec<(u64, &crate::Variant)> = playlist
                 .variants
                 .iter()
                 .filter_map(|variant| variant.bandwidth.map(|bandwidth| (bandwidth, variant)))
+                .collect();
+            let fits: Vec<(u64, &crate::Variant)> = candidates
+                .iter()
+                .copied()
                 .filter(|(bandwidth, _)| *bandwidth <= max_bandwidth)
-                .max_by_key(|(bandwidth, _)| *bandwidth)
-                .or_else(|| {
-                    playlist
-                        .variants
-                        .iter()
-                        .filter_map(|variant| {
-                            variant.bandwidth.map(|bandwidth| (bandwidth, variant))
-                        })
-                        .min_by_key(|(bandwidth, _)| *bandwidth)
-                })
-                .map(|(_, variant)| variant)
+                .collect();
+            let variant = pick_variant(&fits)
+                .or_else(|| pick_variant(&candidates))
+                .or_else(|| candidates.first().map(|(_, variant)| *variant))
                 .ok_or(Error::NoVariant)?;
             current = variant.uri.clone();
         }
@@ -93,6 +150,69 @@ impl Fetcher {
         self.fetch_limited(url, MAX_SEGMENT_BYTES)
             .await
             .map(|(_, bytes)| bytes)
+    }
+
+    /// Stream one segment as the HTTP body arrives. The demuxer can start on
+    /// the first packets instead of waiting for the whole 5-second segment.
+    pub async fn segment_stream(
+        &self,
+        url: &Url,
+    ) -> Result<tokio::sync::mpsc::Receiver<Result<Vec<u8>, Error>>, Error> {
+        let permit = self
+            .in_flight
+            .clone()
+            .acquire_owned()
+            .await
+            .map_err(|_| Error::Fetch)?;
+        // Open and validate the response before returning: a 404 must fail
+        // `open_vod`, not disappear into a background body task.
+        let response = self.segment_response(url).await?;
+        let (sender, receiver) = tokio::sync::mpsc::channel(4);
+        tokio::spawn(async move {
+            let _permit = permit;
+            if let Err(error) = stream_body(response, &sender).await {
+                let _ = sender.send(Err(error)).await;
+            }
+        });
+        Ok(receiver)
+    }
+
+    async fn segment_response(&self, url: &Url) -> Result<reqwest::Response, Error> {
+        let mut current = url.clone();
+        for redirect_count in 0..=MAX_REDIRECTS {
+            let response = self
+                .client
+                .get(current.as_str())
+                .send()
+                .await
+                .map_err(|_| Error::Fetch)?;
+            if response.status().is_redirection() {
+                if redirect_count == MAX_REDIRECTS {
+                    return Err(Error::UnsafeRedirect);
+                }
+                let location = response
+                    .headers()
+                    .get(LOCATION)
+                    .and_then(|value| value.to_str().ok())
+                    .ok_or(Error::UnsafeRedirect)?
+                    .to_owned();
+                let next = current.join(&location)?;
+                validate_redirect(&current, &next)?;
+                current = next;
+                continue;
+            }
+            if !response.status().is_success() {
+                return Err(Error::HttpStatus(response.status().as_u16()));
+            }
+            if response
+                .content_length()
+                .is_some_and(|length| length > MAX_SEGMENT_BYTES as u64)
+            {
+                return Err(Error::Limit);
+            }
+            return Ok(response);
+        }
+        Err(Error::UnsafeRedirect)
     }
 
     async fn fetch_limited(&self, url: &Url, max_bytes: usize) -> Result<(Url, Vec<u8>), Error> {
@@ -154,6 +274,23 @@ impl Fetcher {
     }
 }
 
+async fn stream_body(
+    mut response: reqwest::Response,
+    sender: &tokio::sync::mpsc::Sender<Result<Vec<u8>, Error>>,
+) -> Result<(), Error> {
+    let mut total = 0usize;
+    while let Some(chunk) = response.chunk().await.map_err(|_| Error::Fetch)? {
+        total = total.saturating_add(chunk.len());
+        if total > MAX_SEGMENT_BYTES {
+            return Err(Error::Limit);
+        }
+        sender
+            .send(Ok(chunk.to_vec()))
+            .await
+            .map_err(|_| Error::Fetch)?;
+    }
+    Ok(())
+}
 struct PublicResolver;
 
 impl Resolve for PublicResolver {

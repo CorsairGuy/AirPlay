@@ -26,6 +26,11 @@ impl VodSource {
         &self.playlist
     }
 
+    /// Separate audio rendition named by the master playlist, if any.
+    pub fn audio(&self) -> Option<&Url> {
+        self.playlist.audio.as_ref()
+    }
+
     /// Full length of the finite playlist: the sum of its `EXTINF` durations.
     /// This is the only duration the receiver can confirm before playback.
     pub fn duration(&self) -> Duration {
@@ -62,20 +67,80 @@ impl Drop for VodSource {
 
 /// Blocking reader over a bounded queue of asynchronously fetched segments.
 /// Read it only from a blocking thread.
+pub enum SegmentPart {
+    Data(Vec<u8>),
+    /// A segment body that is still downloading.
+    Stream(mpsc::Receiver<Result<Vec<u8>, Error>>),
+}
+
 pub struct SegmentReader {
-    receiver: mpsc::Receiver<Result<Vec<u8>, Error>>,
+    receiver: mpsc::Receiver<Result<SegmentPart, Error>>,
+    streams: std::collections::VecDeque<mpsc::Receiver<Result<Vec<u8>, Error>>>,
     current: Vec<u8>,
     offset: usize,
     failed: bool,
 }
 
 impl SegmentReader {
-    fn new(receiver: mpsc::Receiver<Result<Vec<u8>, Error>>) -> Self {
+    fn new(receiver: mpsc::Receiver<Result<SegmentPart, Error>>) -> Self {
         Self {
             receiver,
+            streams: std::collections::VecDeque::new(),
             current: Vec::new(),
             offset: 0,
             failed: false,
+        }
+    }
+
+    fn next_part(&mut self) -> io::Result<bool> {
+        loop {
+            while let Some(stream) = self.streams.front_mut() {
+                match stream.try_recv() {
+                    Ok(Ok(bytes)) => {
+                        self.current = bytes;
+                        self.offset = 0;
+                        return Ok(true);
+                    }
+                    Ok(Err(error)) => {
+                        self.failed = true;
+                        return Err(io::Error::other(error));
+                    }
+                    Err(mpsc::error::TryRecvError::Disconnected) => {
+                        self.streams.pop_front();
+                    }
+                    Err(mpsc::error::TryRecvError::Empty) => break,
+                }
+            }
+            if let Some(stream) = self.streams.front_mut() {
+                match stream.blocking_recv() {
+                    Some(Ok(bytes)) => {
+                        self.current = bytes;
+                        self.offset = 0;
+                        return Ok(true);
+                    }
+                    Some(Err(error)) => {
+                        self.failed = true;
+                        return Err(io::Error::other(error));
+                    }
+                    None => {
+                        self.streams.pop_front();
+                        continue;
+                    }
+                }
+            }
+            match self.receiver.blocking_recv() {
+                Some(Ok(SegmentPart::Data(bytes))) => {
+                    self.current = bytes;
+                    self.offset = 0;
+                    return Ok(true);
+                }
+                Some(Ok(SegmentPart::Stream(stream))) => self.streams.push_back(stream),
+                Some(Err(error)) => {
+                    self.failed = true;
+                    return Err(io::Error::other(error));
+                }
+                None => return Ok(false),
+            }
         }
     }
 }
@@ -88,7 +153,6 @@ impl Read for SegmentReader {
         if self.failed {
             return Err(io::Error::other("HLS segment source failed"));
         }
-
         loop {
             if self.offset < self.current.len() {
                 let count = output.len().min(self.current.len() - self.offset);
@@ -96,17 +160,8 @@ impl Read for SegmentReader {
                 self.offset += count;
                 return Ok(count);
             }
-
-            match self.receiver.blocking_recv() {
-                Some(Ok(bytes)) => {
-                    self.current = bytes;
-                    self.offset = 0;
-                }
-                Some(Err(error)) => {
-                    self.failed = true;
-                    return Err(io::Error::other(error));
-                }
-                None => return Ok(0),
+            if !self.next_part()? {
+                return Ok(0);
             }
         }
     }
@@ -133,31 +188,77 @@ impl Fetcher {
         if playlist.live {
             return Err(Error::UnsupportedFeature("live playlist refresh"));
         }
-        if playlist
-            .segments
-            .iter()
-            .any(|segment| segment.discontinuity)
-        {
-            return Err(Error::UnsupportedFeature("HLS discontinuity timeline"));
-        }
+        // A discontinuity starts a new timeline; each segment is fed to
+        // FFmpeg separately, so VOD with ad joins still plays instead of
+        // being refused as a whole.
 
         let total_ms: u64 = playlist.segments.iter().map(|s| s.duration_ms).sum();
         let (first, start) = segment_at(&playlist, position)?;
         let duration = Duration::from_millis(total_ms);
 
-        let (sender, receiver) = mpsc::channel(SEGMENT_QUEUE);
+        tracing::info!(
+            start_ms = start.as_millis(),
+            total_ms,
+            segments = playlist.segments.len() - first,
+            "HLS source opened"
+        );
+        let (sender, receiver) = mpsc::channel::<Result<SegmentPart, Error>>(SEGMENT_QUEUE);
         let fetcher = self.clone();
         let segments = playlist.segments[first..].to_vec();
         let producer = tokio::spawn(async move {
-            let mut last_init = None;
-            for segment in segments {
-                if let Some(init_url) = segment.initialization_segment
-                    && last_init.as_ref() != Some(&init_url)
-                {
-                    fetch_and_send(&fetcher, &sender, &init_url).await?;
-                    last_init = Some(init_url);
+            // One HTTP connection to a googlevideo edge often carries only
+            // ~1.5 Mbit/s, while the link itself is much faster. Fetch a few
+            // segments at once and release them in playlist order: playback
+            // starts on the first segment and the buffer no longer starves.
+            const PREFETCH: usize = 4;
+            let mut tasks = tokio::task::JoinSet::new();
+            let mut ready: std::collections::HashMap<usize, Vec<u8>> =
+                std::collections::HashMap::new();
+            let mut spawned = 0usize;
+            let mut emitted = 0usize;
+            if let Some(first) = segments.first() {
+                if let Some(init_url) = first.initialization_segment.as_ref() {
+                    let init = fetcher.fetch_segment(init_url).await?;
+                    if sender.send(Ok(SegmentPart::Data(init))).await.is_err() {
+                        return Ok(());
+                    }
                 }
-                fetch_and_send(&fetcher, &sender, &segment.uri).await?;
+                // Start the demuxer on the first bytes of the first segment.
+                let stream = fetcher.segment_stream(&first.uri).await?;
+                let _ = sender.send(Ok(SegmentPart::Stream(stream))).await;
+                emitted = 1;
+                spawned = 1;
+            }
+            while emitted < segments.len() {
+                while tasks.len() < PREFETCH && spawned < segments.len() {
+                    let index = spawned;
+                    let segment = segments[index].clone();
+                    let fetcher = fetcher.clone();
+                    tasks.spawn(async move {
+                        let started = std::time::Instant::now();
+                        let bytes = fetcher.fetch_segment(&segment.uri).await?;
+                        tracing::debug!(
+                            bytes = bytes.len(),
+                            ms = started.elapsed().as_millis(),
+                            "HLS segment"
+                        );
+                        Ok::<_, Error>((index, bytes))
+                    });
+                    spawned += 1;
+                }
+                let Some(joined) = tasks.join_next().await else {
+                    break;
+                };
+                let (index, bytes) = match joined {
+                    Ok(Ok(pair)) => pair,
+                    Ok(Err(error)) => return Err(error),
+                    Err(error) => return Err(Error::Worker(error.to_string())),
+                };
+                ready.insert(index, bytes);
+                while let Some(bytes) = ready.remove(&emitted) {
+                    let _ = sender.send(Ok(SegmentPart::Data(bytes))).await;
+                    emitted += 1;
+                }
             }
             Ok(())
         });
@@ -195,24 +296,6 @@ fn segment_at(playlist: &Playlist, position: Duration) -> Result<(usize, Duratio
     Ok((index, Duration::from_millis(start_ms)))
 }
 
-async fn fetch_and_send(
-    fetcher: &Fetcher,
-    sender: &mpsc::Sender<Result<Vec<u8>, Error>>,
-    url: &Url,
-) -> Result<(), Error> {
-    let bytes = match fetcher.fetch_segment(url).await {
-        Ok(bytes) => bytes,
-        Err(error) => {
-            let _ = sender.send(Err(error.clone())).await;
-            return Err(error);
-        }
-    };
-    // Nobody is reading any more (stop or seek): end quietly instead of
-    // reporting a fetch failure for segments the caller no longer wants.
-    let _ = sender.send(Ok(bytes)).await;
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -221,6 +304,7 @@ mod tests {
     fn playlist(durations: &[u64]) -> Playlist {
         Playlist {
             variants: Vec::<Variant>::new(),
+            audio: None,
             media_sequence: 0,
             discontinuity_sequence: 0,
             segments: durations
@@ -350,19 +434,24 @@ mod tests {
         assert_eq!(bytes, expected);
     }
 
-    /// Разрыв таймлайна из плейлиста помечает сегмент, а содержимое не меняется.
+    /// Разрыв таймлайна не мешает отдать все сегменты по порядку.
     #[tokio::test(flavor = "multi_thread")]
-    async fn discontinuity_playlist_is_rejected_until_timeline_is_supported() {
+    async fn discontinuity_playlist_reads_every_segment() {
         let server = Server::start();
-        let error = Fetcher::for_tests()
+        let mut source = Fetcher::for_tests()
             .open_vod(&url(&server, "/av/discontinuity.m3u8"), u64::MAX)
             .await
-            .err()
-            .expect("unsupported timeline must not start");
-        assert!(matches!(
-            error,
-            Error::UnsupportedFeature("HLS discontinuity timeline")
-        ));
+            .expect("discontinuity playlist opens");
+        let reader = source.take_reader().expect("reader");
+        let bytes = tokio::task::spawn_blocking(move || read_all(reader))
+            .await
+            .expect("reader task");
+        source.finish().await.expect("all segments arrive");
+        let expected: Vec<u8> = ["seg0.ts", "seg1.ts", "seg2.ts"]
+            .iter()
+            .flat_map(|name| fixture(name))
+            .collect();
+        assert_eq!(bytes, expected);
     }
 
     /// Отмена во время медленной загрузки освобождает производителя: новый

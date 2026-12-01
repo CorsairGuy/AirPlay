@@ -36,6 +36,9 @@ const STATS_EVERY: Duration = Duration::from_secs(5);
 
 /// Куда идут декодированные кадры. Вызовы — из потока декодера.
 pub trait FrameSink: Send {
+    /// Частота кадров потока, до первого кадра. Нужна выходам, которые
+    /// задают её сами (y4m/ffplay): иначе 60 fps играет как 30.
+    fn rate(&mut self, _numerator: u32, _denominator: u32) {}
     /// Показать кадр. Кадр можно держать (он считается ссылками), но
     /// декодер ждёт возврата из `show`.
     fn show(&mut self, picture: Picture);

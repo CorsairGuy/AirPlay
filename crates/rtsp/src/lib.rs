@@ -90,7 +90,7 @@ impl Request {
 
     pub fn encode(&self, out: &mut Vec<u8>) {
         let mut head = format!("{} {} {}\r\n", self.method, self.uri, self.version);
-        write_headers(&mut head, &self.headers, self.body.len());
+        write_headers(&mut head, &self.headers, self.body.len(), 200);
         out.extend_from_slice(head.as_bytes());
         out.extend_from_slice(&self.body);
     }
@@ -129,33 +129,41 @@ impl Response {
 
     pub fn encode(&self, out: &mut Vec<u8>) {
         let mut head = format!("{} {} {}\r\n", self.version, self.status, self.reason);
-        write_headers(&mut head, &self.headers, self.body.len());
+        write_headers(&mut head, &self.headers, self.body.len(), self.status);
         out.extend_from_slice(head.as_bytes());
         out.extend_from_slice(&self.body);
     }
 }
 
-fn write_headers(head: &mut String, headers: &Headers, body_len: usize) {
+fn write_headers(head: &mut String, headers: &Headers, body_len: usize, status: u16) {
     for (k, v) in headers.iter() {
         if !k.eq_ignore_ascii_case("Content-Length") {
             let _ = write!(head, "{k}: {v}\r\n");
         }
     }
-    // Как shairport-sync: Content-Length есть всегда, и 0 у пустого ответа.
-    let _ = write!(head, "Content-Length: {body_len}\r\n");
+    // Content-Length есть у обычных ответов, включая 0. У 101 тела нет.
+    if status != 101 {
+        let _ = write!(head, "Content-Length: {body_len}\r\n");
+    }
     head.push_str("\r\n");
 }
 
 pub fn reason(status: u16) -> &'static str {
     match status {
+        101 => "Switching Protocols",
         200 => "OK",
+        302 => "Found",
         400 => "Bad Request",
         403 => "Forbidden",
         404 => "Not Found",
         409 => "Conflict",
+        415 => "Unsupported Media Type",
+        416 => "Range Not Satisfiable",
+        421 => "Misdirected Request",
         470 => "Connection Authorization Required",
         500 => "Internal Server Error",
         501 => "Not Implemented",
+        503 => "Service Unavailable",
         _ => "Unknown",
     }
 }
@@ -394,5 +402,18 @@ mod tests {
 
         let mut buf = b"GET /x RTSP/1.0\r\nX: \xff\xfe\r\n\r\n".to_vec();
         assert_eq!(decode_request(&mut buf), Err(Error::BadHeader));
+    }
+
+    #[test]
+    fn switching_protocols_has_no_content_length() {
+        let req = Request::new("POST", "/reverse", "RTSP/1.0");
+        let mut resp = Response::to(&req, 101);
+        resp.headers.insert("Upgrade", "PTTH/1.0");
+        resp.headers.insert("Connection", "Upgrade");
+        let mut out = Vec::new();
+        resp.encode(&mut out);
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.starts_with("RTSP/1.0 101 Switching Protocols\r\n"));
+        assert!(!text.to_ascii_lowercase().contains("content-length"));
     }
 }

@@ -81,6 +81,7 @@ impl Playback {
         let finished = Arc::new(AtomicBool::new(false));
         let (run_tx, run_rx) = mpsc::unbounded_channel();
         let (done_tx, done_rx) = mpsc::unbounded_channel();
+        let companion_audio = options.audio.is_some();
         let worker_options = WorkerOptions {
             video: options.video,
             video_sink: options.video_sink,
@@ -112,6 +113,7 @@ impl Playback {
                 controller_control,
                 controller_position,
                 controller_duration,
+                companion_audio,
             )
             .await;
             if let Err(error) = &result {
@@ -270,6 +272,8 @@ struct WorkerOptions {
 
 struct Run {
     reader: SegmentReader,
+    /// Separate audio rendition reader, when the master had one.
+    audio: Option<SegmentReader>,
     start_ms: u64,
 }
 
@@ -317,24 +321,53 @@ fn play_run(
     audio_sink: &mut Option<Box<dyn audio::Sink>>,
 ) -> Result<Outcome, Error> {
     let mut input = open_demux(run.reader, ContainerHint::Auto)?;
+    let mut companion = match run.audio {
+        Some(reader) if options.audio.is_some() => Some(open_demux(reader, ContainerHint::Auto)?),
+        _ => None,
+    };
     let mut video_track = match input.streams().best(Type::Video) {
-        Some(stream) => Some(VideoTrack {
-            index: stream.index(),
-            time_base: stream.time_base(),
-            decoder: VideoDecoder::from_parameters(stream.parameters(), &options.video)
-                .map_err(|error| Error::Decode(error.to_string()))?,
-        }),
+        Some(stream) => {
+            let rate = stream.avg_frame_rate();
+            if rate.numerator() > 0 && rate.denominator() > 0 {
+                sink.rate(rate.numerator() as u32, rate.denominator() as u32);
+                tracing::info!(
+                    fps = format!("{}/{}", rate.numerator(), rate.denominator()),
+                    "HLS video rate"
+                );
+            }
+            Some(VideoTrack {
+                index: stream.index(),
+                time_base: stream.time_base(),
+                decoder: VideoDecoder::from_parameters(stream.parameters(), &options.video)
+                    .map_err(|error| Error::Decode(error.to_string()))?,
+            })
+        }
         None => None,
     };
-    let mut audio_track = match (input.streams().best(Type::Audio), options.audio.is_some()) {
-        (Some(stream), true) => Some(AudioTrack {
-            index: stream.index(),
-            time_base: stream.time_base(),
-            decoder: open_audio_decoder(stream.parameters())?,
-            frame: ff::frame::Audio::empty(),
-            next_pts: None,
-        }),
-        _ => None,
+    // With a separate audio rendition, sound comes only from there; otherwise
+    // use the audio stream demuxed out of the video container.
+    let mut audio_track = if let Some(input) = companion.as_ref() {
+        match input.streams().best(Type::Audio) {
+            Some(stream) if options.audio.is_some() => Some(AudioTrack {
+                index: stream.index(),
+                time_base: stream.time_base(),
+                decoder: open_audio_decoder(stream.parameters())?,
+                frame: ff::frame::Audio::empty(),
+                next_pts: None,
+            }),
+            _ => None,
+        }
+    } else {
+        match (input.streams().best(Type::Audio), options.audio.is_some()) {
+            (Some(stream), true) => Some(AudioTrack {
+                index: stream.index(),
+                time_base: stream.time_base(),
+                decoder: open_audio_decoder(stream.parameters())?,
+                frame: ff::frame::Audio::empty(),
+                next_pts: None,
+            }),
+            _ => None,
+        }
     };
     if video_track.is_none() && audio_track.is_none() {
         return Err(Error::Demux);
@@ -345,7 +378,10 @@ fn play_run(
     let mut paused_at: Option<Instant> = None;
     let mut audio_anchored = false;
 
-    let mut packets = input.packets();
+    let mut video_packets = input.packets();
+    let mut audio_packets = companion.as_mut().map(|input| input.packets());
+    let mut next_video: Option<(usize, ff::Packet)> = None;
+    let mut next_audio: Option<ff::Packet> = None;
     loop {
         match control.step() {
             Step::Stop => return Ok(Outcome::Stop),
@@ -373,75 +409,86 @@ fn play_run(
             }
         }
 
-        let Some((stream, packet)) = packets.next() else {
+        if next_video.is_none() {
+            next_video = video_packets
+                .next()
+                .map(|(stream, packet)| (stream.index(), packet));
+        }
+        if audio_packets.is_some() && next_audio.is_none() {
+            next_audio = audio_packets
+                .as_mut()
+                .and_then(|packets| packets.next().map(|(_, packet)| packet));
+        }
+        if next_video.is_none() && next_audio.is_none() {
             break;
+        }
+
+        // Play whichever stream is earlier on its own timeline. Audio from a
+        // companion playlist and video from the selected variant share PTS
+        // zero, so the merge keeps them in step.
+        let take_audio = match (&next_video, &next_audio) {
+            (None, Some(_)) => true,
+            (Some((index, _)), None) => audio_track
+                .as_ref()
+                .is_some_and(|track| track.index == *index),
+            (Some((index, video)), Some(audio)) => {
+                if audio_packets.is_none()
+                    && audio_track.as_ref().is_some_and(|track| track.index == *index)
+                {
+                    true
+                } else {
+                    let video_pts = video_track
+                        .as_ref()
+                        .and_then(|track| to_nanoseconds(video.pts(), track.time_base));
+                    let audio_pts = audio_track
+                        .as_ref()
+                        .and_then(|track| to_nanoseconds(audio.pts(), track.time_base));
+                    matches!((video_pts, audio_pts), (Some(video), Some(audio)) if audio <= video)
+                }
+            }
+            (None, None) => break,
         };
 
-        if let Some(track) = audio_track.as_mut()
-            && stream.index() == track.index
-        {
-            let Some(data) = packet.data() else {
+        if take_audio {
+            // The companion reader holds the audio, or the audio packet comes
+            // from the video container itself.
+            let packet = match next_audio.take() {
+                Some(packet) => Some(packet),
+                None => next_video.take().map(|(_, packet)| packet),
+            };
+            let Some(packet) = packet else {
                 continue;
             };
-            let mut pts = to_nanoseconds(packet.pts(), track.time_base).or(track.next_pts);
-            track
-                .decoder
-                .send_packet(&ff::Packet::copy(data))
-                .map_err(|error| Error::Audio(error.to_string()))?;
-            let mut pcm = Vec::new();
-            while track.decoder.receive_frame(&mut track.frame).is_ok() {
-                pcm.clear();
-                append_pcm(&track.frame, &mut pcm)?;
-                if pcm.is_empty() {
-                    continue;
-                }
-                let Some(position) = pts else {
-                    continue;
-                };
-                let rate = track.frame.rate().max(1);
-                let now = clock.now_ns();
-                let anchored = clock.anchor(position, now);
-                let due = clock.due(position);
-                if due > now + 3_000_000 {
-                    thread::sleep(Duration::from_nanos((due - now) as u64));
-                }
-                let output = match audio_sink {
-                    Some(output) => output,
-                    None => audio_sink.insert(open_audio_sink(options, rate)?),
-                };
-                output
-                    .write(&pcm)
-                    .map_err(|error| Error::Audio(error.to_string()))?;
-                if anchored && !audio_anchored {
-                    audio_anchored = true;
-                    clock.correct_audio_start(&mut **output, pcm.len() / audio::CHANNELS, rate);
-                }
-                let chunk_ns =
-                    pcm.len() as i64 * 1_000_000_000 / (rate as i64 * audio::CHANNELS as i64);
-                pts = Some(position.saturating_add(chunk_ns));
-                track.next_pts = pts;
-                report(reported, run.start_ms, &clock, position);
-            }
-        } else if let Some(track) = video_track.as_mut()
-            && stream.index() == track.index
-        {
-            let Some(data) = packet.data() else {
+            let Some(track) = audio_track.as_mut() else {
                 continue;
             };
-            let pts = to_nanoseconds(packet.pts(), track.time_base);
-            let dts = to_nanoseconds(packet.dts(), track.time_base);
-            let mut pictures = Vec::new();
-            track
-                .decoder
-                .decode_timed(pts, dts, data, &mut |picture| pictures.push(picture))
-                .map_err(|error| Error::Decode(error.to_string()))?;
-            for picture in pictures {
-                present(picture, &mut clock, &mut pacer, reported, run.start_ms);
-                if pacer.len() >= MAX_AHEAD_FRAMES {
-                    wait_and_show(&mut pacer, sink, PRESENT_WINDOW);
-                }
+            play_audio_packet(
+                &packet,
+                track,
+                options,
+                &mut clock,
+                audio_sink,
+                &mut audio_anchored,
+                reported,
+                run.start_ms,
+            )?;
+        } else {
+            let Some((index, packet)) = next_video.take() else {
+                continue;
+            };
+            if let Some(track) = video_track.as_mut()
+                && track.index == index
+            {
+                play_video_packet(
+                    &packet,
+                    track,
+                    &mut clock,
+                    &mut pacer,
+                    sink,
+                    reported,
+                    run.start_ms,
+                )?;
             }
-            show_due(&mut pacer, sink);
         }
     }
 
@@ -454,6 +501,91 @@ fn play_run(
     }
     drain(&mut pacer, sink);
     Ok(Outcome::Eof)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn play_audio_packet(
+    packet: &ff::Packet,
+    track: &mut AudioTrack,
+    options: &WorkerOptions,
+    clock: &mut Clock,
+    audio_sink: &mut Option<Box<dyn audio::Sink>>,
+    audio_anchored: &mut bool,
+    reported: &AtomicU64,
+    start_ms: u64,
+) -> Result<(), Error> {
+    let Some(data) = packet.data() else {
+        return Ok(());
+    };
+    let mut pts = to_nanoseconds(packet.pts(), track.time_base).or(track.next_pts);
+    track
+        .decoder
+        .send_packet(&ff::Packet::copy(data))
+        .map_err(|error| Error::Audio(error.to_string()))?;
+    let mut pcm = Vec::new();
+    while track.decoder.receive_frame(&mut track.frame).is_ok() {
+        pcm.clear();
+        append_pcm(&track.frame, &mut pcm)?;
+        if pcm.is_empty() {
+            continue;
+        }
+        let Some(position) = pts else {
+            continue;
+        };
+        let rate = track.frame.rate().max(1);
+        let now = clock.now_ns();
+        let anchored = clock.anchor(position, now);
+        let due = clock.due(position);
+        if due > now + 3_000_000 {
+            thread::sleep(Duration::from_nanos((due - now) as u64));
+        }
+        let output = match audio_sink {
+            Some(output) => output,
+            None => audio_sink.insert(open_audio_sink(options, rate)?),
+        };
+        output
+            .write(&pcm)
+            .map_err(|error| Error::Audio(error.to_string()))?;
+        if anchored && !*audio_anchored {
+            *audio_anchored = true;
+            clock.correct_audio_start(&mut **output, pcm.len() / audio::CHANNELS, rate);
+        }
+        let chunk_ns = pcm.len() as i64 * 1_000_000_000 / (rate as i64 * audio::CHANNELS as i64);
+        pts = Some(position.saturating_add(chunk_ns));
+        track.next_pts = pts;
+        report(reported, start_ms, clock, position);
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn play_video_packet(
+    packet: &ff::Packet,
+    track: &mut VideoTrack,
+    clock: &mut Clock,
+    pacer: &mut video::Pacer<video::Picture>,
+    sink: &mut dyn video::FrameSink,
+    reported: &AtomicU64,
+    start_ms: u64,
+) -> Result<(), Error> {
+    let Some(data) = packet.data() else {
+        return Ok(());
+    };
+    let pts = to_nanoseconds(packet.pts(), track.time_base);
+    let dts = to_nanoseconds(packet.dts(), track.time_base);
+    let mut pictures = Vec::new();
+    track
+        .decoder
+        .decode_timed(pts, dts, data, &mut |picture| pictures.push(picture))
+        .map_err(|error| Error::Decode(error.to_string()))?;
+    for picture in pictures {
+        present(picture, clock, pacer, reported, start_ms);
+        if pacer.len() >= MAX_AHEAD_FRAMES {
+            wait_and_show(pacer, sink, PRESENT_WINDOW);
+        }
+    }
+    show_due(pacer, sink);
+    Ok(())
 }
 
 struct VideoTrack {
@@ -709,18 +841,20 @@ async fn drive(
     control: Arc<Control>,
     reported: Arc<AtomicU64>,
     duration_ms: Arc<AtomicU64>,
+    companion_audio: bool,
 ) -> Result<(), Error> {
     let mut position = start;
-    let mut source = open_source(
+    let mut sources = open_sources(
         &fetcher,
         &url,
         max_bandwidth,
         position,
         &reported,
         &duration_ms,
+        companion_audio,
     )
     .await?;
-    send_run(&mut source, &runs)?;
+    send_run(&mut sources, &runs)?;
 
     loop {
         if control.stopped() {
@@ -739,51 +873,83 @@ async fn drive(
             Ok(Some(outcome)) => outcome?,
         };
         match outcome {
-            Outcome::Eof => return source.finish().await,
+            Outcome::Eof => {
+                let result = sources.video.finish().await;
+                if let Some(audio) = sources.audio.take() {
+                    let _ = audio.finish().await;
+                }
+                return result;
+            }
             Outcome::Stop => return Ok(()),
             Outcome::Seek(to) => {
-                drop(source);
+                drop(sources);
                 if control.stopped() {
                     return Ok(());
                 }
                 position = to;
-                source = open_source(
+                sources = open_sources(
                     &fetcher,
                     &url,
                     max_bandwidth,
                     position,
                     &reported,
                     &duration_ms,
+                    companion_audio,
                 )
                 .await?;
                 if control.stopped() {
                     return Ok(());
                 }
-                send_run(&mut source, &runs)?;
+                send_run(&mut sources, &runs)?;
             }
         }
     }
 }
 
-async fn open_source(
+struct Sources {
+    video: VodSource,
+    audio: Option<VodSource>,
+}
+
+async fn open_sources(
     fetcher: &Fetcher,
     url: &Url,
     max_bandwidth: u64,
     position: Duration,
     reported: &AtomicU64,
     duration_ms: &AtomicU64,
-) -> Result<VodSource, Error> {
-    let source = fetcher.open_vod_at(url, max_bandwidth, position).await?;
-    duration_ms.store(millis(source.duration()), Ordering::Relaxed);
-    reported.store(millis(source.start()), Ordering::Relaxed);
-    Ok(source)
+    companion_audio: bool,
+) -> Result<Sources, Error> {
+    let video = fetcher.open_vod_at(url, max_bandwidth, position).await?;
+    duration_ms.store(millis(video.duration()), Ordering::Relaxed);
+    reported.store(millis(video.start()), Ordering::Relaxed);
+    let audio = if companion_audio {
+        match video.audio().cloned() {
+            Some(audio_url) => match fetcher.open_vod_at(&audio_url, u64::MAX, position).await {
+                Ok(audio) => Some(audio),
+                Err(error) => {
+                    tracing::warn!("HLS audio rendition: {error}");
+                    None
+                }
+            },
+            None => None,
+        }
+    } else {
+        None
+    };
+    Ok(Sources { video, audio })
 }
 
-fn send_run(source: &mut VodSource, runs: &mpsc::UnboundedSender<Run>) -> Result<(), Error> {
-    let reader = source.take_reader().ok_or(Error::Fetch)?;
+fn send_run(sources: &mut Sources, runs: &mpsc::UnboundedSender<Run>) -> Result<(), Error> {
+    let reader = sources.video.take_reader().ok_or(Error::Fetch)?;
+    let audio = sources
+        .audio
+        .as_mut()
+        .and_then(|audio| audio.take_reader());
     runs.send(Run {
         reader,
-        start_ms: millis(source.start()),
+        audio,
+        start_ms: millis(sources.video.start()),
     })
     .map_err(|_| Error::Worker("HLS worker stopped".into()))
 }
@@ -892,6 +1058,27 @@ mod tests {
         assert!(frames >= 24, "decoded video frames: {frames}");
         assert!(samples >= 60_000, "pushed audio frames: {samples}");
         assert!(counters.ended.load(Ordering::Relaxed));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn plays_a_separate_audio_rendition() {
+        let server = Server::start();
+        let counters = Arc::new(Counters::default());
+        let url = Url::parse(&server.url("/av/master-audio.m3u8")).expect("master URL");
+        let playback = Playback::spawn(
+            Fetcher::for_tests(),
+            url,
+            playback_options(&counters),
+            Duration::ZERO,
+        );
+        tokio::time::timeout(Duration::from_secs(20), playback.wait())
+            .await
+            .expect("playback timed out")
+            .expect("playback failed");
+        let frames = counters.frames.load(Ordering::Relaxed);
+        let samples = counters.samples.load(Ordering::Relaxed);
+        assert!(frames >= 24, "decoded video frames: {frames}");
+        assert!(samples >= 60_000, "pushed audio frames: {samples}");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

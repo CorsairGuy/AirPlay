@@ -157,6 +157,9 @@ pub fn validate_redirect(from: &Url, to: &Url) -> Result<(), Error> {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Playlist {
     pub variants: Vec<Variant>,
+    /// First `EXT-X-MEDIA:TYPE=AUDIO` rendition, when the master separates
+    /// sound from video (YouTube and most HLS services do).
+    pub audio: Option<Url>,
     pub segments: Vec<Segment>,
     pub live: bool,
     /// `EXT-X-MEDIA-SEQUENCE`: the sequence number of the first segment.
@@ -199,6 +202,7 @@ pub fn parse_playlist(base: &Url, bytes: &[u8]) -> Result<Playlist, Error> {
         return Err(Error::Playlist("missing #EXTM3U or too many lines".into()));
     }
     let mut variants = Vec::new();
+    let mut audio = None;
     let mut segments = Vec::new();
     let mut pending_variant = None;
     let mut pending_duration = None;
@@ -215,6 +219,12 @@ pub fn parse_playlist(base: &Url, bytes: &[u8]) -> Result<Playlist, Error> {
                 return Err(Error::Playlist("repeated EXT-X-DISCONTINUITY".into()));
             }
             pending_discontinuity = true;
+        } else if let Some(attrs) = line.strip_prefix("#EXT-X-MEDIA:") {
+            if attr_string(attrs, "TYPE").as_deref() == Some("AUDIO") && audio.is_none() {
+                if let Some(reference) = attr_string(attrs, "URI") {
+                    audio = Some(base.join(&reference)?);
+                }
+            }
         } else if let Some(value) = line.strip_prefix("#EXT-X-MEDIA-SEQUENCE:") {
             media_sequence = value
                 .trim()
@@ -298,6 +308,7 @@ pub fn parse_playlist(base: &Url, bytes: &[u8]) -> Result<Playlist, Error> {
     }
     Ok(Playlist {
         variants,
+        audio,
         segments,
         live,
         media_sequence,
@@ -411,6 +422,26 @@ mod tests {
             Err(Error::UnsafeRedirect)
         );
         assert_eq!(validate_redirect(&https, &upgrade), Ok(()));
+    }
+
+    /// Мастер с отдельной звуковой дорожкой отдаёт её плееру.
+    #[test]
+    fn master_playlist_exposes_the_audio_rendition() {
+        let base = Url::parse("https://cdn.example/v/master.m3u8").unwrap();
+        let playlist = parse_playlist(
+            &base,
+            b"#EXTM3U
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aud\",NAME=\"en\",URI=\"audio/en.m3u8\"
+#EXT-X-STREAM-INF:BANDWIDTH=1
+v.m3u8
+",
+        )
+        .unwrap();
+        assert_eq!(
+            playlist.audio.unwrap().as_str(),
+            "https://cdn.example/v/audio/en.m3u8"
+        );
+        assert_eq!(playlist.variants.len(), 1);
     }
 
     /// Разрыв таймлайна и номера последовательностей — подтверждённые данные.

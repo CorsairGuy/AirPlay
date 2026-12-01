@@ -22,7 +22,16 @@ pub fn open_demux(
         ContainerHint::MpegTs => Some("hls.ts"),
         ContainerHint::FragmentedMp4 => Some("hls.mp4"),
     };
-    ffmpeg_next::format::input_from_stream(io, filename, None).map_err(|_| Error::Demux)
+    let mut options = ffmpeg_next::Dictionary::new();
+    // FFmpeg otherwise probes up to 5 MB / 5 s before it reports streams.
+    // A live AirPlay handoff wants the first frame, not a full analysis.
+    options.set("probesize", "64000");
+    options.set("analyzeduration", "100000");
+    tracing::info!(?hint, "HLS demux opening");
+    let input = ffmpeg_next::format::input_from_stream(io, filename, Some(options))
+        .map_err(|_| Error::Demux)?;
+    tracing::info!("HLS demux opened");
+    Ok(input)
 }
 
 impl Fetcher {

@@ -83,3 +83,9 @@ strip = true
 [profile.release-small]
 inherits = "release"
 opt-level = "s"
+
+# clang 21 + bindgen 0.73 generate an invalid repr for __tile1024i_str on
+# Windows (packed(64) together with align(64)). The vendored build script
+# blocklists those AMX intrinsics; see vendor/ffmpeg-sys-next/build.rs.
+[patch.crates-io]
+ffmpeg-sys-next = { path = "vendor/ffmpeg-sys-next" }

@@ -173,6 +173,24 @@ pub async fn start(opts: Options) -> Result<Receiver> {
     #[cfg(not(feature = "mirroring"))]
     let mirroring = false;
     let profile = opts.profile.clone();
+    let mut features = profile.as_ref().map_or_else(
+        || {
+            opts.features.unwrap_or(if mirroring {
+                Features::MIRROR_RECEIVER
+            } else {
+                Features::AUDIO_RECEIVER
+            })
+        },
+        |p| p.features,
+    );
+    // HLS is a video capability: advertise it only on a screen/video profile.
+    // UxPlay enables the same bit for its -hls mode; without it YouTube never
+    // opens the reverse channel and /play.
+    if cfg!(feature = "hls")
+        && features.0 & (Features::SCREEN | Features::VIDEO) != 0
+    {
+        features = Features(features.0 | Features::HLS);
+    }
     let device = DeviceInfo {
         name: profile
             .as_ref()
@@ -183,16 +201,7 @@ pub async fn start(opts: Options) -> Result<Receiver> {
         accessory_type: profile
             .as_ref()
             .map_or(opts.accessory_type, |p| p.accessory_type),
-        features: profile.as_ref().map_or_else(
-            || {
-                opts.features.unwrap_or(if mirroring {
-                    Features::MIRROR_RECEIVER
-                } else {
-                    Features::AUDIO_RECEIVER
-                })
-            },
-            |p| p.features,
-        ),
+        features,
         // Как у shairport на станции: «аудиокабель подключён» и доступ
         // по HomeKit (бит 10), 0x404.
         status_flags: profile
@@ -271,6 +280,12 @@ pub async fn start(opts: Options) -> Result<Receiver> {
     player.events = events;
     let player = Arc::new(player);
 
+    #[cfg(feature = "hls")]
+    let fcup = opts
+        .hls
+        .as_ref()
+        .map(|hls| Arc::new(media::hls::Fcup::new(opts.port, hls.max_bandwidth)));
+
     let ctx = Arc::new(Context {
         identity,
         device,
@@ -284,6 +299,8 @@ pub async fn start(opts: Options) -> Result<Receiver> {
         mirror: opts.mirror,
         #[cfg(feature = "hls")]
         hls: opts.hls,
+        #[cfg(feature = "hls")]
+        fcup,
         remote: opts.remote,
         mrp,
         session_group: Default::default(),

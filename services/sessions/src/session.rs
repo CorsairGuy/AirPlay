@@ -42,6 +42,9 @@ pub struct Context {
     /// URL-cast output; only configured by hosts with a video renderer.
     #[cfg(feature = "hls")]
     pub hls: Option<HlsOptions>,
+    /// FCUP playlist exchange shared by every connection.
+    #[cfg(feature = "hls")]
+    pub fcup: Option<Arc<media::hls::Fcup>>,
     /// Команды отправителю.
     pub remote: Remote,
     /// Кто разбирает канал потока 130; `None` — поток только регистрируется.
@@ -149,6 +152,8 @@ impl Context {
             mirror: None,
             #[cfg(feature = "hls")]
             hls: None,
+            #[cfg(feature = "hls")]
+            fcup: None,
             remote: Default::default(),
             mrp: None,
             session_group: Default::default(),
@@ -188,6 +193,8 @@ pub struct Session {
     verify: Option<PairVerify>,
     legacy: Option<LegacyServer>,
     media: Media,
+    /// На этом соединении открыт PTTH-канал событий (`POST /reverse`).
+    reverse: bool,
 }
 
 impl Session {
@@ -198,6 +205,8 @@ impl Session {
             mirror: ctx.mirror.clone(),
             #[cfg(feature = "hls")]
             hls: ctx.hls.clone(),
+            #[cfg(feature = "hls")]
+            fcup: ctx.fcup.clone(),
             remote: ctx.remote.clone(),
             mrp: ctx.mrp.clone(),
             pairing_id: ctx.device.pairing_id.clone(),
@@ -217,6 +226,7 @@ impl Session {
             setup: None,
             verify: None,
             legacy: None,
+            reverse: false,
         }
     }
 
@@ -296,6 +306,16 @@ impl Session {
                     .with_body(BPLIST, self.ctx.device().info_plist_for(Some(&self.peer))),
                 None,
             ),
+            // `/info` — карточка и qualifier; `/server-info` — плоский ответ
+            // для video-ветки после pair-verify (openairplay airplay-spec).
+            ("GET", "/server-info") => (self.server_info(req), None),
+            ("POST", "/reverse") => {
+                self.reverse = true;
+                let mut resp = Response::to(req, 101);
+                resp.headers.insert("Upgrade", "PTTH/1.0");
+                resp.headers.insert("Connection", "Upgrade");
+                (resp, None)
+            }
             ("POST", "/pair-pin-start") => {
                 info!(peer = %self.peer, "запрошен PIN для сопряжения");
                 (Response::to(req, 200), None)
@@ -316,6 +336,7 @@ impl Session {
             ("PUT", "/photo") => (self.photo_put(req), None),
             ("DELETE", "/photo") => (self.photo_delete(req), None),
             ("GET", "/slideshow-features") => (self.slideshow_features(req), None),
+
             ("POST", "/stop") => {
                 if let Some(photo) = &self.ctx.photo {
                     let mut owner = photo.owner.lock().unwrap_or_else(|e| e.into_inner());
@@ -348,6 +369,30 @@ impl Session {
                 (Response::to(req, 501), None)
             }
         }
+    }
+
+    /// `GET /server-info`: the flat video-channel card. UxPlay returns the
+    /// fixed 0x27F mask here (video, photo, FairPlay, video volume, HLS,
+    /// slideshow, audio) plus macAddress/osBuildVersion/vv; an iPhone uses
+    /// this card to decide whether the HLS reverse channel can be opened.
+    fn server_info(&self, req: &Request) -> Response {
+        let device = self.ctx.device();
+        let body = format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>
+<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">
+<plist version=\"1.0\"><dict><key>deviceid</key><string>{}</string><key>macAddress</key><string>{}</string><key>features</key><integer>639</integer><key>model</key><string>{}</string><key>osBuildVersion</key><string>12B435</string><key>protovers</key><string>{}</string><key>srcvers</key><string>{}</string><key>vv</key><integer>2</integer></dict></plist>",
+            xml_escape(&device.device_id),
+            xml_escape(&device.device_id),
+            xml_escape(&device.model),
+            DeviceInfo::PROTOCOL_VERSION,
+            xml_escape(&device.source_version),
+        );
+        Response::to(req, 200).with_body("text/x-apple-plist+xml", body.into_bytes())
+    }
+
+    /// Сокет переходит в режим событий; транспорт удерживает его после 101.
+    pub fn take_reverse(&mut self) -> bool {
+        std::mem::take(&mut self.reverse)
     }
 
     fn hap_setup(&mut self, req: &Request) -> (Response, Option<ControlKeys>) {
@@ -550,6 +595,15 @@ impl Drop for Session {
 
 /// Legacy pair-verify: 68 байт, первые 4 — флаг шага и три нуля, без
 /// заголовка `X-Apple-HKP`, который ставят клиенты HAP.
+fn xml_escape(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
+
 fn is_legacy_verify(req: &Request) -> bool {
     req.headers.get("X-Apple-HKP").is_none()
         && req.body.len() == 68
@@ -596,6 +650,8 @@ mod tests {
             mirror: None,
             #[cfg(feature = "hls")]
             hls: None,
+            #[cfg(feature = "hls")]
+            fcup: None,
             remote: Default::default(),
             mrp: None,
             session_group: Default::default(),
