@@ -1643,6 +1643,12 @@ fn main() {
         .blocklist_type("__tile1024i")
         .blocklist_type("_tile1024i")
         .blocklist_type("_tile1024i_1024a")
+        // Bindgen 0.73 emits `repr(C, packed(4), align(64))` for these
+        // AVX-512 tile types from newer FFmpeg headers, which rustc rejects
+        // (E0587/E0080). Nothing in ffmpeg-next uses them.
+        .blocklist_item("__tile1024i.*")
+        .blocklist_item("_tile1024i.*")
+        .blocklist_item("__tile1024i")
         .blocklist_function("_.*")
         // Blocklist functions with u128 in signature.
         // https://github.com/zmwangx/rust-ffmpeg-sys/issues/1
