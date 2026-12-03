@@ -11,6 +11,7 @@
 - [Архитектура](ARCHITECTURE.md) и [компоненты и имена](COMPONENTS-AND-NAMING.md) — границы кода и история реорганизации.
 - [План v12](AGENT-PLAN-AP12-20261112-v12.md) — требования, референсы и открытые вопросы, а не свидетельство реализации.
 - [Протокол](PROTOCOL.md), [wire reference](AIRPLAY-WIRE-SPEC.md), [аудит референсов](REFERENCE-AUDIT-20261125.md) — факты и источники.
+- Полные спецификации: [FairPlay и режимы](FAIRPLAY-MODES-20261203.md), [MRP](MRP-PROTOCOL-COMPLETE-20261203.md), [Companion](COMPANION-PROTOCOL-COMPLETE-20261203.md), [матрица устройств и конфигов](DEVICE-CONFIG-MATRIX-20261203.md).
 - [Тестирование](TESTING.md) и [результаты проверок](VALIDATION.md) — методика и датированные свидетельства.
 
 ## Возможности

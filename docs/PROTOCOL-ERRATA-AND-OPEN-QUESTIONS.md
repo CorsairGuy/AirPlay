@@ -220,10 +220,10 @@
 - Ограничение по времени: `UISPasteSharingToken`, `_PBSharingTokenTimeoutInterval`, `isSharingTokenValidForPasteboard:token:` — доступ по токену с истечением срока.
 - Блокировка устройства учитывается явно: `deviceIsLocked`, `isDeviceLockedPasteboard`, `setDeviceLockedPasteboard`. Срок жизни и очистка: `deleteIfExpired`, `deletePasteboardNamed:bundleID:teamID:completionBlock:`, `workQueue_deleteOrphanedPasteboardFiles`.
 - Continuity-часть в этом процессе только объявляет и запрашивает: «Advertising general pasteboard over Continuity.» и «Not advertising local-only general pasteboard over Continuity.», `isContinuityPasteboardWithManagedDataAllowed`, `anyContinuityDisplay`, `DRPasteAnnouncementContinuityEndpoint`, а ошибки — «Failed to announce paste due to XPC error» и «Failed to announce deny due to XPC error». Значит объявление и отказ уходят по XPC в другой процесс.
-- Сетевой стороны в этом наборе нет: в `sharingd` обеих платформ строк с `pasteboard` и `sharingToken` — 0. Какой компонент владеет межустройственным каналом, по этим данным не определяется.
+- Сетевой стороны в этом наборе нет: в `sharingd` обеих платформ строк с `pasteboard` и `sharingToken` — 0. Владелец канала установлен отдельно — `useractivityd`, см. R-19; `sharingd` в этой схеме только решает, когда объявлять о готовности обмена (`SFActivityAdvertiserOptionFlagCopyPasteKey`, `shouldScanForCopyPaste`).
 - Отдельный серверный механизм: `requestPatternDetectionsFromPasteboardWithName:...patterns:needValues:` и `PBDataDetective` — распознавание (телефон, адрес и т. п.) выполняется на стороне буфера, а не клиентом.
 - macOS: в системе присутствует агент `com.apple.coreservices.UASharedPasteboardProgressUI` — отдельный индикатор прогресса общей вставки; самого `pasted` в наборе macOS нет, поэтому построчное сравнение между платформами не выполнено.
-- Остаётся неизвестным: сообщения announce/deny/типы/данные на проводе и их кодировка; кто владеет каналом; формат sharing-токена; как выбирается транспорт (BLE-триггер плюс Wi-Fi или инфраструктурная сеть).
+- Остаётся неизвестным: сообщения announce/deny/типы/данные на проводе и их кодировка; формат sharing-токена; как выбирается транспорт (BLE-триггер плюс Wi-Fi или инфраструктурная сеть). Владелец канала определён в R-19: `useractivityd`, локальные серверы `pasted`/`pboard` — его клиенты.
 - Что проверить: копирование на iPhone отдельно при выключенном Bluetooth и выключенном Wi-Fi; вставка на Mac после истечения таймаута токена; вставка при заблокированном устройстве.
 
 ### R-15 — Что из этого реализуемо на Windows
@@ -236,6 +236,450 @@
 
 Вывод: ни AirDrop, ни общий буфер Apple на Windows не реализуются совместимо. Всё, что имеет смысл делать, — собственный обмен с явным согласием и сроком жизни, и его нельзя выдавать за AirDrop или Continuity.
 
+### R-19 — Межустройственным каналом общего буфера владеет `useractivityd`, а не `pasted`, `rapportd` или `sharingd` (уточняет R-14, D-03)
+
+Профили: iOS 27.2 (24B119), macOS 27.2 (26B123), tvOS/audioOS 27.2 (24K122).
+Основание — статические plist-файлы запуска и извлечённые строки бинарников;
+сети никто не снимал.
+
+**Ответ.** Общим (межустройственным) буфером владеет
+`useractivityd` из `UserActivity.framework` — тот же агент, что обслуживает
+Handoff. Локальные серверы буфера (`pasted` на iOS и tvOS, `pboard` на macOS)
+являются его клиентами: они держат право
+`com.apple.private.coreservices.useractivityd.sharedpasteboard`, линкуют
+`UserActivity.framework` и сами объявляют службу
+`com.apple.coreservices.uauseractivitypasteboardclient.xpc`. Ни `rapportd`,
+ни `nearbyd`, ни `sharingd` не содержат протокола буфера.
+
+**Службы (MachServices в plist-файлах запуска):**
+
+| Профиль | Задание | Службы |
+| --- | --- | --- |
+| iOS 24B119 | `/System/Library/PrivateFrameworks/Pasteboard.framework/Support/pasted`, пользователь `mobile` | `com.apple.pasteboard.pasted`, `com.apple.coreservices.uauseractivitypasteboardclient.xpc`, `com.apple.pasteboard.cache-delete` |
+| iOS 24B119 | `/System/Library/PrivateFrameworks/UserActivity.framework/Agents/useractivityd` | `com.apple.coreservices.uasharedpasteboardmanager.xpc`, `…uasharedpasteboardaux.xpc`, `…uasharedpasteboardcontroll.xpc` (плюс `lsuseractivity*`) |
+| macOS 26B123 | `/usr/libexec/pboard` (LaunchAgent) | `com.apple.pasteboard.1`, `com.apple.coreservices.uauseractivitypasteboardclient.xpc` |
+| macOS 26B123 | `UserActivity.framework/Agents/useractivityd` (LaunchAgent) | те же три `uasharedpasteboard*` (плюс `lsuseractivity*`, `…simulatorsupport`) |
+| macOS 26B123 | `UserActivity.framework/Agents/UASharedPasteboardProgressUI.app` | `com.apple.coreservices.uasharedpasteboardprogressui.xpc` — отдельный индикатор прогресса общей вставки |
+| tvOS 24K122 | `UserActivity.framework/Agents/useractivityd` | те же три `uasharedpasteboard*`; локального сервера буфера в наборе нет |
+
+Имя `…uauseractivitypasteboardclient.xpc` принадлежит именно локальному
+серверу буфера, а `…uasharedpasteboardmanager.xpc` — агенту. То есть клиент и
+менеджер разнесены по разным процессам, и это видно по объявленным службам, а
+не по названиям классов.
+
+**`pasted` — только локальная половина.** В бинарнике iOS 24B119:
+
+- линкуется `UserActivity.framework`, используется класс `UASharedPasteboard`,
+  есть `NSXPCConnection` с именем `UAToPasteboardConnection` — канал к агенту,
+  а не к сети;
+- категория `PBPasteboardModel(ContinuityPasteboard)`:
+  `workQueue_saveGeneralPasteboardFromContinuityPasteboard:`,
+  `workQueue_removeRemotePasteboardAndRestoreGeneralPasteboard`,
+  `workQueue_reallyFaultMetadataForRemotePasteboard:processInfo:`,
+  `workQueue_reallyFaultDataForRemotePasteboard:processInfo:` — то есть
+  подмена и восстановление общего буфера и ленивая загрузка выполняются здесь;
+- `PBRemotePasteboardItemProviderInputStream` — поток чтения удалённого
+  провайдера; данные приходят как поток, а не целым файлом;
+- обратные вызовы `remotePasteboardAvailable:`,
+  `_remotePasteboardDidBecomeAvailable:`, `requestRemotePasteboardTypesForProcess:withCompletion:`,
+  `requestRemotePasteboardDataForProcess:withCompletion:` — уведомление о
+  появлении удалённого буфера приходит извне, а типы и данные запрашиваются
+  отдельно;
+- объявления: `announcePasteForPasteboard:auditTokenInfo:` и
+  `pasteAnnoucementForPasteboard:auditTokenInfo:loadContext:timeout:` (опечатка
+  `Annoucement` — в самом селекторе), отказы — через тот же канал;
+- строк с `rapport`, `CompanionLink`, `IDS`, `AWDL`, `WiFiP2P`, `nearbyd`
+  нет: транспорт внутри `pasted` не реализован.
+
+Чтобы не спутать слои: сообщения «Advertising general pasteboard over
+Continuity» и `DRPasteAnnouncementContinuityEndpoint` из R-14 — это подготовка
+объявления в своём процессе, а не отправка по сети.
+
+**Отрицательные результаты (извлечённые строки, счётчик `pasteboard`):**
+
+| Бинарник | Строк | `pasteboard` | Что есть вместо этого |
+| --- | --- | --- | --- |
+| macOS `rapportd` | 14 337 | 0 | 7 строк про Handoff (`CallHandoff`, `ProxHandoff`, `com.apple.handoff.*`), службы `CompanionLink`, `RPPairing`, `RemoteDisplay` |
+| macOS `nearbyd` | 35 328 | 0 | нет |
+| macOS `sharingd` | 30 707 | 0 | `SFActivityAdvertiserOptionFlagCopyPasteKey`, `shouldScanForCopyPaste`, журнал `scanForCopyPaste:` |
+| macOS `mediacontinuityd` | 374 | 0 | нет |
+| tvOS `rapportd` | 1 616 | 0 | 83 639 байт дампа строк; как у macOS |
+| iOS `sharingd` | 2 690 | 0 | та же строка журнала с `scanForCopyPaste` |
+
+Поэтому уточнение к R-14: в `sharingd` действительно нет ни `pasteboard`, ни
+`sharingToken`, но слой «копирование» там есть — флаг рекламы
+`SFActivityAdvertiserOptionFlagCopyPasteKey` и решение `shouldScanForCopyPaste`.
+Значит `sharingd` решает, *когда* объявить о готовности обмена и участвовать в
+сканировании (через nearbyd/BLE), а сами типы и данные буфера через него не
+идут. `rapportd` остаётся ниже: у него ноль специфичных для буфера имён, и
+если он и переносит байты, то как непрозрачный поток — это надо проверять
+снятием, а не строками.
+
+**Статус:** владение каналом и разделение ролей — подтверждено по plist-файлам
+запуска и строкам трёх сборок. Транспорт (Rapport/CompanionLink, BLE плюс
+Wi-Fi, IDS или иное), кодировка сообщений и формат sharing-токена — не
+установлены: бинарника `useractivityd` в наборе нет.
+
+**Что проверить:** снять XPC-обмен `pasted` ↔ `useractivityd` (имена сообщений
+`announce`/`deny`/`fault` уже известны); проверить, устанавливается ли канал
+при выключенном Bluetooth и при выключенном Wi-Fi по отдельности; сопоставить
+момент появления `remotePasteboardAvailable:` с записями `rapportd` и
+`nearbyd`, чтобы увидеть, кто именно доставил уведомление.
+
+## Aerial: каталог, модель, выбор сцен и кэш (3 декабря 2026)
+
+Профили: macOS 27.2 (26B123) и tvOS 27.2 / audioOS 27.2 (24K122). Ниже — то,
+что читается в самих артефактах этих сборок. Сетевой обмен, длительности сцен
+и переходы не снимались, поэтому остаются открытыми (U-09).
+
+### R-16 — Каталог macOS 27.2 плоский, а имена полей не те, что в D-06 (уточняет D-06, D-07)
+
+**Где:** `System/Library/ExtensionKit/Extensions/WallpaperAerialsExtension.appex/Contents/Resources/entries.json`,
+194 264 байта — встроенный запасной манифест сборки. Это же расширение
+(`WallpaperAerialsExtension`, проект `WallpaperMac-313.1.14.401`) обслуживает
+обои Aerial.
+
+**Верхний уровень:** `version` = 2, `localizationVersion` = `22L-1`,
+`initialAssetCount` = 4, `assets` (164), `categories` (6). Ни `remoteURLs`,
+ни `playOrder`, ни `previewImageURL`, ни `User` в манифесте нет: имена из D-06
+принадлежат модели Core Data, а не формату каталога (см. R-17). Само наличие
+JSON с встроенными URL не доказывает, что это runtime-каталог: бинарник называет
+его `bundledManifest`/fallback и также умеет «Loading downloaded manifest».
+
+**Запись `assets[]`** — плоский список, вложенных `assets` в категориях нет:
+
+| Поле | Тип | Наблюдение |
+| --- | --- | --- |
+| `id` | строка | UUID записи |
+| `shotID` | строка | монтажный код, например `GG_LM_H`, `W010_C003_F01`; уникален во всех 164 записях |
+| `localizedNameKey`, `accessibilityLabel` | строка | ключ локализации и подпись (у большинства `"macOS"`) |
+| `categories` | массив строк | идентификаторы категорий |
+| `subcategories` | массив строк | идентификаторы подкатегорий (UUID) |
+| `includeInShuffle` | bool | истина у 117 из 164 |
+| `showInTopLevel` | bool | истина у 125 из 164 |
+| `preferredOrder` | число | значения 0…83, всего 84 разных на 164 записи; связь этого поля с `playOrder` и алгоритмом выбора не установлена |
+| `pointsOfInterest` | объект | строковые числовые ключи `"0"`, `"100"`, … → строковые ID точек; непустой у 143 из 164, максимум 14 элементов. Единицы ключей из JSON не выводятся. |
+| `previewImage` | строка | URL превью |
+| `url-4K-SDR-240FPS` | строка | URL файла; **единственный** ключ `url-*` во всех 164 записях |
+| `variant` | объект | только у 4 записей: `appearance` = `light`/`dark`, `orientation` = `landscape`/`portrait` |
+| `group` | строка | присутствует у 44 записей; встречаются `19J-1`, `19K-1`, `21J-1`. Семантика поля по одному manifest не установлена. |
+| `videoGravity` | строка | только у 4 записей, значение `resize` |
+
+**Категории и подкатегории.** Шесть категорий, из них одна текстовая
+(`dynamic-aerials`) и пять с UUID; поля: `id`, `localizedNameKey`,
+`localizedDescriptionKey`, `preferredOrder` (0…5), `previewImage`,
+`representativeAssetID`, `subcategories`. Подкатегорий 65 (1 + 19 + 6 + 17 + 21 + 1),
+поля те же; `combineVariants` есть только у подкатегории `dynamic-aerials`
+(значение `true`).
+
+**Модель macOS в бинарнике (не Core Data-схема).** В `WallpaperAerialsExtension`
+и `WallpaperAerialsCore` присутствуют Swift-типы `AerialAsset`,
+`AerialAssetCategory`, `AerialAssetSubcategory`, `AerialIDs`, `AerialManifest`,
+`AerialVariant` и enum `CodingKeys`. Извлечённые coding-key строки включают
+`categoryIDs`, `subcategoryIDs`, `assetIDs`, `combined`, `asset`, `previewImage`,
+`pointsOfInterest`, `url4KSDR240FPS`, `localizedDescriptionKey`,
+`representativeAssetID`. Это согласуется с JSON-манифестом и указывает, что
+строковые массивы ID связывают плоские записи и категории; типы, optionality,
+точный owner `combined` и runtime-структура объектов из string table сами по
+себе не восстанавливаются. В выбранном macOS extracted-наборе нет `.mom`, а
+`User` как отдельный тип модели в дампе строк не подтверждён; не переносим
+Core Data-структуру tvOS на macOS.
+
+**Связи JSON macOS.** Каждая из 164 записей имеет ровно один ID категории и
+один ID подкатегории; ссылки на все шесть категорий и 65 подкатегорий разрешаются,
+все category/subcategory `representativeAssetID` указывают на существующий
+asset. В категориях JSON подкатегории вложены, но сами записи assets остаются
+в общем массиве `assets[]`; категория не содержит вложенного списка
+`subcategories[].assets[]`. Каскадного владения из такой сериализации не
+следует: это перекрёстные ID-ссылки и отображение в Swift-модели.
+
+**Статус:** подтверждено на встроенном файле одной сборки (содержимое файла,
+а не поведение сети). Формат скачанного манифеста и совпадение полей с
+ответом `resources-config-27-2.plist` не проверялись.
+
+**Что остаётся неизвестным:** как скачанный манифест отличается от встроенного,
+что означают числа `initialAssetCount` и `version` при миграции, почему у 21
+записи `pointsOfInterest` пуст, и какие ключи `url-*` приходят для других
+разрешений.
+
+### R-17 — Модель Core Data tvOS 27.2: четыре сущности со связями и выбором пользователя (уточняет D-06)
+
+**Где:** `System/Library/PrivateFrameworks/TVIdleServices.framework/Aerial.momd`,
+файлы `Aerial-v2.mom` … `Aerial-v6.mom` плюс `Aerial-v6.omo`; текущая — шестая.
+Модель читается как `NSKeyedArchiver`-plist: сущности, `NSPropertyName`,
+`NSAttributeType`.
+
+**Сущности и поля (v6):**
+
+| Сущность | Поля |
+| --- | --- |
+| `Asset` (класс `TVISAerialAssetEntity`) | Поля: строковые `identifier`, `shotID`, `localizedNameKey`, `accessibilityLabel`, `group`; transformable `remoteURLs`, `pointsOfInterest` (оба `NSSecureUnarchiveFromData`); URI/`NSURL` `previewImageURL`; date `lastDownloaded`; int64 `preferredOrder`; int16 `playOrder` (default −1); bool `includeInShuffle`, `showInTopLevel`, `isActive` (default true). Все перечисленные attributes optional. Связи: to-many `categories`, `subcategories`, `pinnedForUsers`, `representingSubcategories`. |
+| `Category` | Строковые `identifier`, `localizedNameKey`, `localizedDescriptionKey`; int64 `preferredOrder`; URI/`NSURL` `previewImageURL`; bool `isActive` (не optional, default true). Связи: to-many `assets`, `subcategories`, `activeForUsers`. |
+| `Subcategory` | Строковые `identifier` (required), `localizedNameKey`, `localizedDescriptionKey`; int64 `preferredOrder`; bool `isActive` (required, default false). Связи: to-many `assets`, `activeForUsers`; to-one `category`, `representativeAsset`. |
+| `User` | Строковый `identifier` (required), date `lastActiveDate`. Связи: to-many `pinnedAssets`, `activeCategories`, `activeSubcategories`. |
+
+**Связи модели (v6) существуют и двунаправлены:** `Asset.categories` ↔ `Category.assets`; `Asset.subcategories` ↔ `Subcategory.assets`; `Category.subcategories` ↔ `Subcategory.category`; `Subcategory.representativeAsset` ↔ `Asset.representingSubcategories`; `Asset.pinnedForUsers` ↔ `User.pinnedAssets`; `Category.activeForUsers` ↔ `User.activeCategories`; `Subcategory.activeForUsers` ↔ `User.activeSubcategories`. В Core Data это отношения, а не строки-ID. Отдельно JSON-манифест macOS (R-16) сериализует соответствующие связи списками ID (`categories`, `subcategories`, `representativeAssetID`). `User` — не только запись активности: его отношения прямо задают закреплённые assets и активные категории/подкатегории, то есть персональный выбор. `Category.subcategories` имеет Cascade (raw delete-rule 2), прочие listed relationships — Nullify (raw 1; см. [Apple `Configuring Relationships`](https://developer.apple.com/documentation/coredata/configuring-relationships)); правило читается из модели, но операции удаления на устройстве не выполнялись.
+
+Исправление истории: старая фраза «связей нет» неверна. В v2 уже есть `Asset.categories` ↔ `Category.assets`; в v3 добавлены `Asset.subcategories` ↔ `Subcategory.assets`, `Category.subcategories` ↔ `Subcategory.category` и связь представительного asset с подкатегорией; в v4 добавлены `User`, pin и active-selection отношения; более поздних отношений в v5/v6 не добавлено. Имена сущностей из метамодели — не полный граф: надо читать `NSProperties` и inverse-отношения.
+
+**Миграции:** `VersionInfo.plist` задаёт `NSManagedObjectModel_CurrentVersionName = Aerial-v6`, поэтому v6 — текущая модель в этой сборке, не просто максимальное имя в каталоге. `Aerial.mom` (модель по умолчанию) совпадает по схеме с v2. Переход v2→v3 добавил `Subcategory`, `Asset.previewImageURL`, отношения asset/subcategory и representative asset; v3→v4 добавил `User` и отношения pin/active selection; v4→v5 добавил в `Asset` `includeInShuffle`, `localizedNameKey`, `preferredOrder`, `showInTopLevel`; v5→v6 добавил `Asset.isActive`. Версии выводятся сравнением моделей и сверены с `NSManagedObjectModel_VersionChecksums` в `VersionInfo.plist`. `playOrder` уже присутствует в v2, default −1; это не поле, впервые появившееся вместе с shuffle.
+
+**Статус:** подтверждено по модели одной сборки.
+
+**`remoteURLs` и `pointsOfInterest`: тип доказан, объект внутри — нет.** Raw type 1800 в Core Data — `Transformable`, не UUID (UUID = 1100; URI = 1200; [Apple `NSAttributeType`](https://developer.apple.com/documentation/coredata/nsattributetype)). У обоих полей transformer `NSSecureUnarchiveFromData`, optional, без заданного value class и default `nil`. Это подтверждает безопасно архивируемое transformable-значение, но не раскрывает конкретный класс/форму объекта в базе. В JSON macOS `pointsOfInterest` в JSON — словарь «числовой строковый ключ → ID точки» (например, `"0": "W010_C003_0"`); это сами данные не доказывают, что ключ измеряется секундами. `remoteURLs` как поле в manifest отсутствует, ссылки представлены именами `url-*`. Явного маппинга JSON → Core Data и сериализованных значений базы нет — соответствие не домысливаем.
+
+`VersionInfo.plist` текущую версию подтверждает; однако runtime-прогон на Apple TV, фактическое открытие/миграция пользовательской базы и класс объектов после unarchive в наборе не наблюдались. В выбранном extracted-срезе macOS 27.2 есть bundled `entries.json` и исполняемое расширение, но Core Data `.mom` модели Aerial нет; поэтому Core Data-граф для macOS отдельно не подтверждён и не переносится с tvOS по сходству названий.
+
+### R-18 — Выбор сцены, кэш и граница «видео / анимация» (уточняет D-07, U-09)
+
+**Каталог и версия (macOS 27.2 / 26B123).** В бинарнике найдена строка конфигурации
+`https://configuration.apple.com/configurations/internetservices/aerials/resources-config-27-2.plist`
+и имена `AerialManifestURLOverride`, `AerialManifestLocalPathOverride`,
+`AerialManifestForceLocal`; это статические признаки, сетевой ответ не получен.
+Бинарник различает `bundledManifest`, `manifestDownloadURL`,
+`manifestStorageURL`, `manifestJSONFileName`, `manifestSourceFileName`;
+сообщения говорят «Loading downloaded manifest», а при ошибке —
+«Loading fallback manifest». Значит встроенный `entries.json` — резервный
+каталог, а не доказательство runtime-каталога. Есть отказ «Unable to decompress
+manifest since file isn't downloaded», «No aerial categories found in manifest»
+и миграционные сообщения о сбросе неизвестного ID к системному default.
+Фактические config/manifest данные, URL версий внутри них и формат скачанного
+ресурса не наблюдались.
+
+**Выбор и shuffle (macOS 27.2).** Частота смены объявлена перечислением:
+`AerialShuffleFrequency` = `fiveSeconds`, `twelveHours`, `continuously`,
+`oneDay`, `twoDays`, `oneWeek`, `oneMonth`; отдельный флаг
+`ShowFiveSecondAerialShuffleOption`. Каталог macOS для профиля 27.2 даёт 117/164
+assets с `includeInShuffle=true`; 125/164 с `showInTopLevel=true`, причём у 8
+значения такие: `showInTopLevel=true`, `includeInShuffle=false`. Это два разных
+каталожных фильтра; фактическое UI-поведение по manifest не проверено.
+`playOrder` — целочисленное поле Core Data с default −1, `preferredOrder` —
+поле порядка в каталоге; точная логика применения обоих полей по именам не
+устанавливается, их нельзя считать взаимозаменяемыми. В бинарнике видны
+`ShuffleItemLoader`, `ROTATES_THROUGH_%d_AERIALS`, `selectedAerialIDs`,
+`AerialChoiceConfiguration(assetID)`, `ActiveAerialWallpaperRegistry`.
+Для динамических заставок отдельно существуют `AerialSolarPosition`, `AerialAppearance`, `AerialVariant` и `combineVariants`. Четыре `GG_*` записи с `variant` — это light/dark × landscape/portrait, все с `includeInShuffle=false`; это не самостоятельные элементы обычного shuffle. `combineVariants=true` находится на единственной динамической подкатегории в bundled manifest; как её исполняет runtime, строками не доказано. Солнечные фазы (`GG_A_SUNSET`, `GG_A_DAY`, `GG_A_EVENING`, `GG_A_NIGHT`) — отдельные записи одной подкатегории, а не кадры одного файла.
+
+**Кэш (macOS 27.2).** Разрешённый корень — `/Library/Application Support/com.apple.idleassetsd/`; виден подкаталог `Customer/`. В бинарнике отдельно названы `manifestStorageURL`, `manifestThumbnailStorageURL`, `manifestVideoStorageURL`, `progressCache`, `resumeDataCache`, `NSCache`, `CacheDeleteManager` и `cacheDeleteManager:filesWereRemoved:` — отдельно организованы manifest, thumbnails и videos, есть прогресс/возобновление загрузки и реакция на освобождение кэша. Символы — признак кодовых путей/свойств, а не прямое наблюдение фактических файлов или заполненного кэша. Точные файлы/TTL/лимиты по строкам не устанавливаются. Манифестом и файлами заведуют `AerialAssetManifestManager`, `AerialActivityScheduler`, `AerialNetworkMonitor`, `AerialAssetLoader`; политика загрузки — `AerialBackgroundDownloadPolicy` с тремя отказами: состояние устройства, бюджет времени, недоступная сеть;
+полнометражная версия умолчаний грузится отдельно и только при разрешённых
+автоматических загрузках системных данных. Отметки: `LastAerialDownloadDate`,
+на запись — `WallpaperAssetDownloadState` (`assetID`, `progress`,
+`isDownloaded`). Кроме того, встречаются `AerialAsset.lastDownloaded`,
+`First asset already downloaded`, `Re-downloaded in-use video` и загрузка
+missing combined variants — признак ранжирования/восстановления уже
+используемого контента, но не его фактического планировщика. Отладочный интерфейс: `downloadAsset`, `removeAsset`,
+`downloadAssetState`, `accessAllAssets`, `DebugAssetType` (в том числе
+`downloaded`).
+
+**Кэш (tvOS 27.2).** LaunchDaemon `idleassetsd` работает под пользователем `mobile`, отдаёт
+MachServices `com.apple.idleassetsd.xpc`, `com.apple.idleassetsd.ambient.xpc` и
+`com.apple.idleassetsd.CacheDelete`; entitlement перечисляет
+`/Library/Caches/com.apple.idleassetsd/` и
+`/Library/HTTPStorages/com.apple.idleassetsd/`. В том же наборе разрешённых путей
+встречается `/Library/Caches/com.apple.AppleTV/ScreenSaverImages/`, но это
+отдельный photo/screensaver cache path: принадлежность его к видеокэшу Aerial
+не подтверждена. Настройки
+`com.apple.idleassetsd.etags` и `com.apple.idleassetsd.portraitClock`.
+Демон просыпается по notifyd: изменения настроек и типа хранителя,
+`IdleScreenRefreshIntervalChanged`, фильтр Photos, обновление службы ассетов,
+завершение старта PineBoard, смена языка. Права:
+`com.apple.private.CacheDelete` и `com.apple.private.assetsd.xpcstore_restricted.access`.
+
+**FairPlay на tvOS.** В правах того же `idleassetsd` есть `fairplay-client` и
+`com.apple.fairplayd.versioned`. Это признак, что `idleassetsd` имеет доступ
+к FairPlay-клиентской службе; сам по себе он не доказывает, что Aerial-медиа
+защищено FairPlay или что macOS-видео загружается без защиты. Ключи и обмен не
+проверялись — DRM по одному имени entitlement не утверждается.
+
+**Постер на tvOS 27.2.** Aerial на tvOS больше не один проигрыватель:
+`Applications/IdleScreen.app/Extensions/AerialPoster.appex` — провайдер
+PosterKit (`com.apple.posterkit.provider`, роль `PRPosterRoleAmbient`), имя
+сервиса `poster.aerial`, XPC `com.apple.idleassetsd.ambient.xpc`, доступ только
+на чтение к `/Library/Caches/com.apple.idleassetsd/`. В `PosterInfo` есть
+boolean `supportsSound`; в бинарном интерфейсе нет подтверждённого значения,
+и entitlement `com.apple.QuartzCore.secure-mode` не следует интерпретировать
+как настройку звука. Модель `IdlePosterKit`:
+
+- `PosterInfo` — `posterState`, `shouldHideInSwitcher`, `availableCompositions`,
+  `supportsSound`, описание, `needsMoreAssets`;
+- `Composition` — `id`, `assetGroups`, необязательная `configuration`;
+- `AssetGroup` — `id`, `pScore`, `paGroup`;
+- `RecencyTracker.Entity` — `currentRelevance` и `beginning` (дата).
+
+Вызовы в бинарнике: `downloadDatesOfPlayableAssets(in:)`, `makeCompositions(in:)`;
+сообщения: «Creating composition with p-score: %f, r-score: %f», «No playable
+assets. Returning default composition.», «Unexpected snapshot type for
+poster.aerial». Это статический признак пути, который строит composition с
+p-score/r-score и recency, а не доказательство точного алгоритма сортировки,
+выбранной сцены или живого воспроизведения. Поля `assets`, `dateDownloaded`, `localAssetURL`
+поступают расширению от службы, а не из JSON. Отдельный bundled macOS movie
+`/System/Library/Wallpapers/.default/Golden Gate.mov` подтверждает наличие
+локального default-видео в этом профиле, но не формат transition-анимаций.
+
+**Видео и анимации — разные понятия; отдельного типа «анимация» здесь не найдено.** Все 164 URL в bundled macOS manifest ведут на `.mov` и имеют единственный ключ `url-4K-SDR-240FPS`; запись Asset указывает на видеофайл. POI содержат числовые ключи и ID точек; что они маркируют моменты/кадры внутри ролика и используются для смены временной/солнечной фазы — гипотеза по данным и именам, точное runtime-поведение не снято. Динамическая подкатегория помечена `combineVariants=true` и содержит четыре appearance/orientation-варианта; точная семантика объединения и способ композитинга по manifest и строкам не подтверждены. В бинарнике есть строки `Attempting to download %ld missing combined variant(s)` и `Failed to download missing combined variant`, что подтверждает background-путь дозагрузки объединённых вариантов, но не порядок отображения и не сам алгоритм композиции. Символы `WeakVideoWallpaper`, `videoGravity`, `VariantSignature` и `combinedVariantRegistry` подтверждают в macOS отдельные понятия видео и объединённых вариантов, не формат рендеринга.
+
+На tvOS `AerialPoster` содержит `makeCompositions(in:)`, `downloadDatesOfPlayableAssets(in:)` и модели групп/композиций; это статический признак пути выбора/представления playable assets, не замер работающего проигрывателя и не Core Data/manifest entity типа Animation. `TVScreenSaverStyleCascade`, `KenBurns`, `Origami`, `Snapshots` и прочие стили относятся к photo screensaver app и не доказывают анимационный формат Aerial. В этом наборе нет подтверждённой отдельной схемы «анимаций Aerial»; анимации перехода, если они есть, надо проверять на устройстве отдельно от декодирования `.mov`.
+
+**Что это меняет у нас.** Читатель `Wallpaper/aerials/catalog.rs`
+(`pick_variant`) перебирает только `url-1080-H264`, `url-1080-SDR`,
+`url-4K-SDR`, `url-4K-H264`, `url-1080-HDR`, `url-4K-HDR`; ключа
+`url-4K-SDR-240FPS` там нет, поэтому каждая запись манифеста 27.2
+отбрасывается и разбор заканчивается ошибкой «catalog has no playable
+entries». При этом `docs/REFERENCES.md` и `docs/ARCHITECTURE.md` уже называют
+это поле для macOS 14/15/26 — расхождение документации с кодом, а не с
+поведением Apple. Категорий, подкатегорий, `includeInShuffle`, `showInTopLevel`,
+`variant` и `pointsOfInterest` читатель не разбирает вовсе, поэтому выбор сцен
+по ним невозможен. Запись закрывает вопрос о схеме каталога и модели, но не
+закрывает U-09: сетевой обмен, длительности, переходы и DRM не проверены.
+
+**Статус:** схема bundled-каталога подтверждена по артефакту macOS 27.2
+(26B123); Core Data-модель, связи и история миграций — по модели tvOS 27.2
+(24K122). Swift-модель macOS установлена только по символам и coding-key
+строкам. Enum shuffle, названия cache buckets и категории policy-отказов —
+признаки из строк бинарника, не runtime-наблюдения. Адрес и override — статические строки, сеть не снималась;
+FairPlay и композиции — признаки из прав, символов и журналов, без прогона.
+Слой, в котором вообще может жить композитинг и переход, уточнён в R-20:
+в расширении его нет.
+
+### R-20 — Расширение Aerial не декодирует и не выводит видео: граница «расширение / WallpaperExtensionKit / агент» (уточняет R-18, D-07)
+
+Срез: macOS 27.2, `26B123`, `WallpaperAerialsExtension` `313.1.14.401`,
+extension point `com.apple.wallpaper`. Подробности и таблицы —
+[AERIAL-MACOS27-LIFECYCLE](AERIAL-MACOS27-LIFECYCLE-20261203.md).
+
+- В трёх срезах (`x86_64`, два `arm64e`) по 40 dylib-команд: 22
+  `LC_LOAD_DYLIB` и 18 `LC_LOAD_WEAK_DYLIB` (`LC_LAZY_LOAD_DYLIB` нет ни
+  одной — проверено разбором load commands). AVFoundation, VideoToolbox,
+  CoreMedia и их оверлеев нет ни в одной из двух групп; AppKit и SwiftUI —
+  тоже. В 228 импортируемых символах (на срез) нет `AVPlayer*`, `AVSampleBuffer*`,
+  `CMVideo*`, `CVPixelBuffer*`, `VTDecompression*`, `CALayer`, `CAContext`,
+  `IOSurface`, `NSView`/`NSWindow`, `NSNotificationCenter`/`addObserver`. То
+  есть код расширения не ссылается на декодирование, вывод или снимок
+  поверхности, а передаёт фреймворку список файлов.
+- Слабая часть — только Swift-оверлеи (`QuartzCore`, `Metal`, `MetalKit`,
+  `SceneKit`, `SpriteKit`, `ModelIO`, `CoreImage`, `GLKit`, `Accelerate`,
+  `Spatial`, `simd`, `IOKit`, `OSLog`, `CoreAudio`, `ObjectiveC`,
+  `UniformTypeIdentifiers`, `CoreFoundation`, `_Builtin_float`). Поэтому
+  «в зависимостях есть `libswiftQuartzCore`» верно только для слабо
+  слинкованной группы, и о рендеринге это не говорит ничего: autolink
+  добавляет оверлей по упоминанию типа в сигнатурах, даже без вызовов.
+- Воспроизведение принадлежит `WallpaperExtensionKit`: `VideoWallpaper.request(_:host:shouldLoop:)`
+  и `setVideos(_:)`, а также `Video.Configuration(videos:).encode()`. Расширение
+  отдаёт список `Video`, а не кадры.
+- Ротация описана контрактом `ShuffleWallpaper.request(request:host:cyclerFactory:items:trigger:shuffler:shouldPersistAndRestoreOrder:loader:backgroundColor:make:)`:
+  `ShuffleTrigger.onContentEnd` либо `.afterDuration(Duration)`,
+  `RandomItemShuffler`, сохранение порядка, `ShuffleItemLoader.load(for:allowsNetworkAccess:)`.
+- Lifecycle приходит параметрами: `destination`, `presentationMode`,
+  `activityState` есть в `WallpaperCreationRequest` и в
+  `ShuffleWallpaper.Environment`. В импортах нет `NSNotificationCenter`,
+  `CGDisplay*`/`CGS*`, `IOPM*`, `NSWorkspace`, собственных `Timer` и
+  `DispatchSource`. Это отсутствие символов, а не доказательство: опрос мог бы
+  идти через сам фреймворк.
+- Категория `dynamic-aerials` содержит ровно четыре ассета
+  (light/dark × landscape/portrait) с `combineVariants: true`. У них
+  **единственные** оси варианта — `appearance` и `orientation`; ключа
+  `selectableVariantDimensions` в bundled-файле нет, `variant` и
+  `videoGravity` есть только у этих четырёх из 164.
+- Про `solar` точнее: в bundled-манифесте 27.2 полей `solar`/`altitude`/
+  `azimuth` нет (0 вхождений), **но формат их поддерживает** — в бинарнике есть
+  coding-keys `solar`, `altitude`, `azimuth`, `selectableVariantDimensions` и
+  тип `Video.SolarPosition`. Скачиваемый манифест не наблюдался.
+- Из этого **не** следует, что Aerial не выбирает сцену по времени суток:
+  `GG_A_SUNSET/DAY/EVENING/NIGHT` — четыре независимых ассета без связи в
+  манифесте; ручной или вычисляемый у них выбор — не установлено.
+
+**Что это меняет.** Утверждение R-18 «анимации перехода надо проверять на
+устройстве» остаётся верным, но причина теперь точная: реализации перехода в
+расширении нет вообще. Слой, в котором живёт композитинг, — приватный
+`WallpaperExtensionKit`; его бинарник в системном томе этого образа
+отсутствует (он в dyld shared cache, а каталога кэша в образе нет).
+`WallpaperAgent` при этом извлечён и разобран отдельно — см. R-22. Поэтому
+crossfade, кривая перехода и стоп-кадр из этого набора по-прежнему не
+выводятся, хотя общая схема агента (два живых экземпляра обоев,
+мультиплексор слоёв, пауза пересчёта desktop effects) уже известна.
+`WallpaperDestination` (desktop/screenSaver) подтверждает, что оба режима —
+один механизм, но не порядок смены поверхностей. Строки агента описывают,
+**что** анимация при смене содержимого есть
+(`Updating shared wallpaper for content change using animation`), но не её
+длительность, кривую и то, кто её исполняет.
+
+### R-21 — Какие поля wire-spec код не читает и что об этом скажет трасса (уточняет R-16…R-20 по границам)
+
+Срез кода: ветка `research/device-observations`, `0e7dd90` плюс правки
+3 декабря 2026 (трасса, `sessionUUID`). Таблицы и приоритеты —
+[AIRPLAY-FIELD-GAP](AIRPLAY-FIELD-GAP-20261203.md). Только чтение кода.
+
+- Initial SETUP: читаются `timingProtocol`, `timingPort`,
+  `isRemoteControlOnly`, `ekey`/`eiv` (только под `mirroring`), `groupUUID`,
+  `timingPeerInfo`, `streams`. С 3 декабря 2026 читаются и `sessionUUID` с
+  `isScreenMirroringSession`: SETUP с тем же UUID с того же адреса
+  присоединяется к сессии (получает `id` владельца), чужой адрес с тем же
+  UUID отклоняется; назначение хранится явно и перекрывает вывод из типов
+  потоков. Не читаются `isGroupLeader`, `groupContainsGroupLeader`,
+  `isMultiSelectAirPlay`, `timingPeerList`, `deviceID`/`macAddress`/`name`/
+  `model`, `sourceVersion`/`osName`/`osVersion`/`osBuildVersion`.
+- Дескрипторы: `ct`, `ss`, `sr`, `spf`, `ch`, `shk`, `type`; для видео —
+  `streamConnectionID`. Не читаются `audioFormat` (отдельное от `ct`
+  пространство), входящие `latencyMax`/`latencyMin`, `usingScreen`.
+- Конверт: `CSeq` копируется в ответ, но не проверяется на монотонность и
+  повторы; `Session` не читается вовсе, состояние живёт в TCP-соединении,
+  поэтому повторный `SETUP` без `ANNOUNCE` даёт 400. `User-Agent`,
+  `X-Apple-ProtocolVersion`, `Active-Remote`, `DACP-ID` не читаются;
+  `X-Apple-HKP` проверяется только на наличие.
+- Трасса: заголовки из `HIDDEN` не пишутся совсем, неизвестные — как
+  `present`, пока в записи меньше 16 полей. Тело с 3 декабря 2026 пишется
+  составом: `bk.<ключ>` = тип и длина, ключи отсортированы, для
+  `ekey`/`eiv`/`shk` — только `len:<n>` ([WIRE-TRACE-FORMAT](WIRE-TRACE-FORMAT.md)).
+  Поэтому отчёт показывает, **прислал ли** отправитель поле, но не **что** в
+  нём; для SDP (не словарь) остаётся отпечаток. Наличие `X-Apple-Session-ID`
+  по-прежнему не видно — оно в `HIDDEN`.
+- Профиль: собственный `_airplay._tcp` объявляет `fex`, `pk`, `protovers`,
+  `vv`, `fv`, `osvers`, `acl`, но discovery читает у других только `features`,
+  `flags`, `srcvers`, `model`, `at` и идентификаторы. Свои расширенные
+  возможности мы объявляем, чужие — не разбираем.
+
+**Статус:** проверка кода, не поведения. Ни один пункт не подтверждает, что
+реальный отправитель пришлёт эти поля или отреагирует на их отсутствие.
+`sessionUUID` и `isScreenMirroringSession` проверены **только
+синтетическими** SETUP в `session_tests` (`services/media/src/rx.rs`):
+реальный отправитель их не присылал, и что он делает при расхождении
+объявленного назначения с типами потоков — неизвестно.
+
+### R-22 — WallpaperAgent извлечён: режимы и границы цикла (уточняет R-20)
+
+Срез: macOS 27.2, `26B123`. Из расшифрованного APFS-тома извлечены
+`WallpaperAgent` (5 222 224 байта, `CFBundleVersion 313.1.14.401`),
+`Wallpaper.appex` и `wallpaperexportd`; строки, импорты и полный разбор —
+`devices/apple/macos/27.2-26B123` (`extracted-wallpaper/`, `strings/`,
+`symbols/`, `WALLPAPER-LIFECYCLE.md`). Бинарников `WallpaperExtensionKit`,
+`Wallpaper`, `WallpaperTypes` и `WallpaperFoundation` на системном томе нет —
+лежит только `Info.plist`, поэтому реализация `VideoWallpaper` недоступна.
+
+По классам и строкам агента (без исполнения) lifecycle такой: режимы
+`default`/`locked`/`idle` разрешает он (`GlobalPresentationModeResolver`,
+`PresentationModeObserver`), обновление идёт diff'ом полей
+(`needsWallpaperUpdate: …`), смена содержимого не снимает старый экземпляр
+сразу (`SharedWallpaper`, `SharedWallpaperRemovalScheduler`), слой расширения
+он подставляет себе (`LayerMultiplexer`), а пересчёт desktop effects на время
+анимации выключает и возвращает по таймеру
+(`_SLSTransactionSetDesktopEffectsCalculationIsEnabled`). Заставка — отдельная
+ветка (`ScreenSaverWallpaper`, `WallpaperScreenSaverWindow`), экспорт для окна
+входа — `ExportedWallpaperController` → `wallpaperexportd`. Детали и строки —
+в `WALLPAPER-LIFECYCLE.md`; в AERIAL-документе оставлено только то, что нужно
+для границы «расширение / агент».
+
+**Что меняется.** Снято утверждение R-20, что `WallpaperAgent` в срезе
+отсутствует. Уточнение про `snapshot`: хук (`WallpaperProxy.snapshot`,
+`snapshotAllSpaces`) был и раньше, отсутствовала реализация фреймворка.
+Главное не меняется: декодирование и переход между клипами Aerial — вне
+расширения.
+
+**Границы.** Длительность, кривая и субъект анимации не установлены
+(дизассемблирование не выполнялось); «две поверхности» не наблюдались — в
+строках только два живых объекта; реакция расширения на `presentationMode =
+locked` не проверялась; отсутствие строк про заморозку стола перед заставкой
+её не отрицает. Открытые вопросы — `WALLPAPER-LIFECYCLE.md` §9.
+
 ## Неизвестные данные по направлениям
 
 | ID | Область | Вопрос | Что нужно для проверки |
@@ -247,8 +691,8 @@
 | U-05 | MRP | Полные значения полей protobuf, framing, корреляция ответов, now-playing, очереди, групповое состояние и восстановление после разрыва. | Векторы с неизвестными/повторёнными полями, разные версии и реальные команды. |
 | U-06 | Companion | Объявление `_companion-link._tcp`, OPACK, состояние pair-verify, ограничения пульта и взаимодействие с MRP. | Независимые векторы и устройства; имя сервиса само не раскрывает формат. |
 | U-07 | AirDrop | Обнаружение, согласие, каналы, аутентификация и передача файлов. | Отдельный профиль и сценарии отправки/приёма; не считать AirDrop частью AirPlay. См. R-13. |
-| U-08 | Clipboard/Handoff | Обнаружение соседнего устройства, типы/запрос данных буфера, срок жизни, доступ и ограничения iOS. | Тесты пользовательского согласия и различных состояний приложения; совместимость с Windows пока не доказана. См. R-14, R-15. |
-| U-09 | Aerial | Схема каталога, соответствие asset/category/URL, локализация, shuffle, cache и переходы; видео и отдельные анимации рассматривать раздельно. | Проверить модель данных, каталог и воспроизведение; не утверждать DRM по одному имени службы. |
+| U-08 | Clipboard/Handoff | Транспорт канала `useractivityd` (Rapport, BLE плюс Wi-Fi, IDS), кодировка сообщений announce/deny/fault, формат sharing-токена и сроки. | Снять XPC между `pasted` и `useractivityd`, затем сетевой обмен; проверить Bluetooth и Wi-Fi по отдельности. См. R-14, R-19, R-15. |
+| U-09 | Aerial | Сетевой обмен каталога, внутренние типы `remoteURLs`/`pointsOfInterest`, единицы POI, длительности сцен, переходы, выбор между вариантами и совместимость с защищённым медиа. Схема каталога macOS и Core Data-граф tvOS разобраны; граница «расширение / WallpaperExtensionKit» установлена. | Получить runtime downloaded manifest и сопоставить с bundled fallback, изучить secure-unarchive values из базы, снять длительности и переходы, подтвердить или снять признак FairPlay. См. R-16, R-17, R-18, R-20, R-22; не утверждать DRM по одному имени службы. |
 | U-10 | Windows | Раздельные устройства аудио/видео, таймстемпы, выбор сетевого интерфейса, переносимость библиотек и длительные сессии. | Тестовая матрица ОС/сети/кодеков, деградация сети и несколько устройств. |
 
 ## Минимальный формат новой записи
@@ -267,11 +711,11 @@
 | --- | --- | --- | --- |
 | D-01 | tvOS 27.2 / audioOS 27.2, 24K122 | Для синхронизации присутствует служба `clocksyncd`; её реализации в двух указанных профилях идентичны побайтно. Встречаются имена `TSDgPTPClock`, `GrandmasterID`, `IOTimeSyncUnicastUDPv4PtPPort`, `IOTimeSyncUnicastUDPv6PtPPort`. | Применяемые в каждом типе AirPlay-сессии параметры, формат и порядок пакетов, путь задержки и отклонение часов. Идентичность одного компонента не доказывает идентичность остальной системы. |
 | D-02 | iOS 27.2 / 24B119 | В `airplayd` присутствует идентификатор `com.apple.timesync.ptp.manager`. | Какая ветка сеанса обращается к нему, каким интерфейсом и всегда ли она требуется. |
-| D-03 | iOS 27.2 / 24B119 | В `pasted` присутствуют имена операций `ContinuityPasteboard` и сообщения о запросе типов и данных удалённого буфера. | Формат межустройственного запроса, правила доступа, активация в фоне и совместимость со сторонним узлом. Локальный идентификатор не является сетевым endpoint. Уточнено в R-14. |
+| D-03 | iOS 27.2 / 24B119 | В `pasted` присутствуют имена операций `ContinuityPasteboard` и сообщения о запросе типов и данных удалённого буфера. | Формат межустройственного запроса, правила доступа, активация в фоне и совместимость со сторонним узлом. Локальный идентификатор не является сетевым endpoint. Уточнено в R-14; владелец канала — `useractivityd`, см. R-19. |
 | D-04 | macOS 27.2 / 26B123 | `mediaremoted` настроен на локальные службы `com.apple.mediaremoted.xpc`, `com.apple.mediacontrol.xpc` и уведомления изменения громкости DACP/AirPlay. | Сопоставление этих локальных событий с MRP/DACP-командами на сети и конкретными состояниями воспроизведения. |
 | D-05 | tvOS 27.2 / 24K122 | В `rapportd` присутствуют `_companion-link._tcp` и имена операций PairVerify. | Точное объявление TXT, версия OPACK, порядок сообщений и условия авторизации; наличие имён не доказывает успешное сопряжение. |
-| D-06 | tvOS 27.2 / 24K122 | В модели Aerial встречаются сущности `Asset`, `Category`, `Subcategory`, `User` и имена `remoteURLs`, `pointsOfInterest`, `includeInShuffle`, `playOrder`, `previewImageURL`. | Тип каждого поля, связи, необязательность, версии миграции и соответствие внешнему каталогу. |
-| D-07 | macOS 27.2 / 26B123 | Компонент Aerial содержит имена `AerialAssetManifestManager`, `AerialBackgroundDownloadPolicy`, `AerialManifestURLOverride`, `RemoteThumbnailItem` и `ShuffleItemLoader`. | Реальная схема и адрес каталога, алгоритм выбора, политика кэша, длительности сцен и типы переходов. |
+| D-06 | tvOS 27.2 / 24K122 | Core Data-модель Aerial содержит `Asset`, `Category`, `Subcategory`, `User`; `remoteURLs`/`pointsOfInterest` — optional Transformable с `NSSecureUnarchiveFromData`, связаны отношения `Asset↔Category↔Subcategory` и персональный выбор `User`. Разобрано в R-17; формат JSON — R-16. | Внутренний class/value и mapping transformable values к JSON; runtime-содержимое пользовательской базы. |
+| D-07 | macOS 27.2 / 26B123 | Компонент Aerial содержит `AerialAssetManifestManager`, `AerialBackgroundDownloadPolicy`, manifest URL override, `manifestStorageURL`/`manifestThumbnailStorageURL`/`manifestVideoStorageURL`, `ShuffleItemLoader`. Разобраны bundled schema и имена слоёв кэша в R-16/R-18. | Содержимое скачанного config/manifest, runtime-выбор и cache lifetime, длительности сцен и типы переходов. |
 | D-08 | iOS 27.2 / 24B119 | Имеются компоненты `airplayd`, `sharingd`, `rapportd`, `companiond`, `mediaremoted`, `pasted`, `clocksyncd` и `fairplayd.H2`. | Распределение обязанностей между ними и библиотеками, конкретные сценарии отправителя и границы использования защищённого контента. |
 
 ### Как пополнять

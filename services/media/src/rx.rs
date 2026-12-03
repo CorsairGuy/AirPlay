@@ -9,6 +9,7 @@ pub use audio_stream;
 #[cfg(feature = "mirroring")]
 pub use mirror;
 
+use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -56,6 +57,92 @@ fn video_stream_id(s: &Dictionary, authenticated: bool) -> Result<u64, String> {
 /// объявление и карточку, решает хозяин сессии.
 pub trait SessionGroup: Send + Sync {
     fn set_group(&self, owner: u64, group: Option<String>);
+}
+
+/// Что известно о сессии отправителя по её `sessionUUID`.
+#[derive(Debug, Clone, Copy)]
+struct Claimed {
+    owner: u64,
+    peer: IpAddr,
+    /// `isScreenMirroringSession`, если отправитель его прислал.
+    screen_mirroring: Option<bool>,
+}
+
+/// Чем закончилась заявка соединения на `sessionUUID`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Claim {
+    /// UUID был свободен: запись теперь принадлежит этому соединению.
+    Owner,
+    /// UUID уже занят тем же отправителем: это одна сессия.
+    Attached(u64),
+    /// UUID занят другим адресом: чужую сессию не переиспользуем.
+    Foreign(u64),
+}
+
+/// Связь соединений одной сессии отправителя по `sessionUUID`.
+///
+/// Отправитель вправе открыть потоки отдельным TCP-соединением, и тогда
+/// единственный ключ, который у него есть, — `sessionUUID`. Запись живёт
+/// столько же, сколько приёмник, а снимает её только создавшее соединение.
+#[derive(Default)]
+pub struct SessionRegistry {
+    inner: Mutex<HashMap<String, Claimed>>,
+}
+
+impl SessionRegistry {
+    fn claim(&self, uuid: &str, owner: u64, peer: IpAddr, screen_mirroring: Option<bool>) -> Claim {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        match inner.get_mut(uuid) {
+            Some(claimed) if claimed.peer == peer => {
+                // Назначение объявляет любое соединение сессии; первое
+                // присланное значение и остаётся за сессией.
+                if claimed.screen_mirroring.is_none() {
+                    claimed.screen_mirroring = screen_mirroring;
+                }
+                Claim::Attached(claimed.owner)
+            }
+            Some(claimed) => Claim::Foreign(claimed.owner),
+            None => {
+                inner.insert(
+                    uuid.to_owned(),
+                    Claimed {
+                        owner,
+                        peer,
+                        screen_mirroring,
+                    },
+                );
+                Claim::Owner
+            }
+        }
+    }
+
+    fn release(&self, uuid: &str, owner: u64) {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if inner
+            .get(uuid)
+            .is_some_and(|claimed| claimed.owner == owner)
+        {
+            inner.remove(uuid);
+        }
+    }
+
+    fn screen_mirroring(&self, uuid: &str) -> Option<bool> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(uuid)
+            .and_then(|claimed| claimed.screen_mirroring)
+    }
+
+    /// Сколько сессий связано сейчас.
+    pub fn len(&self) -> usize {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).len()
+    }
+
+    /// Нет ли связанных сессий.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
 }
 
 /// Что медиачасти нужно от сессии: звук, вывод и пульт.
@@ -109,6 +196,8 @@ pub struct Player {
     volume_db: Mutex<f32>,
     next_id: AtomicU64,
     reported_owner: Arc<Mutex<Option<u64>>>,
+    /// Сессии отправителя по `sessionUUID`, общие для всех соединений.
+    sessions: SessionRegistry,
 }
 
 impl Player {
@@ -124,7 +213,13 @@ impl Player {
             volume_db: Mutex::new(0.0),
             next_id: AtomicU64::new(1),
             reported_owner: Arc::new(Mutex::new(None)),
+            sessions: SessionRegistry::default(),
         }
+    }
+
+    /// Реестр сессий отправителя: один на весь приёмник.
+    fn sessions(&self) -> &SessionRegistry {
+        &self.sessions
     }
 
     /// Громкость AirPlay долей 0.0-1.0: внешний плеер владеет своим
@@ -302,6 +397,14 @@ pub struct Media {
     sender_addrs: Vec<IpAddr>,
     /// В сессии есть другие приёмники (мультирум).
     grouped: bool,
+    /// `sessionUUID` из SETUP: связывает соединения одной сессии.
+    session_uuid: Option<String>,
+    /// Это соединение создало запись `sessionUUID` и снимает её в `Drop`.
+    owns_session_uuid: bool,
+    /// `isScreenMirroringSession`: назначение объявил отправитель.
+    declared_screen_mirroring: Option<bool>,
+    /// Назначение, выведенное из типов потоков этого соединения.
+    inferred_screen_mirroring: Option<bool>,
     #[cfg(feature = "hls")]
     hls: Option<HlsOptions>,
     #[cfg(feature = "hls")]
@@ -363,6 +466,10 @@ impl Media {
             pairing_id: ctx.pairing_id.clone(),
             sender_addrs: vec![remote.to_canonical()],
             grouped: false,
+            session_uuid: None,
+            owns_session_uuid: false,
+            declared_screen_mirroring: None,
+            inferred_screen_mirroring: None,
             #[cfg(feature = "hls")]
             hls: ctx.hls.clone(),
             #[cfg(feature = "hls")]
@@ -395,6 +502,64 @@ impl Media {
 
     pub fn set_shared(&mut self, shared: Vec<u8>) {
         self.shared = Some(shared);
+    }
+
+    /// `sessionUUID` сессии, если отправитель его прислал.
+    pub fn session_uuid(&self) -> Option<&str> {
+        self.session_uuid.as_deref()
+    }
+
+    /// Назначение сессии: объявленное `isScreenMirroringSession`, затем
+    /// значение с соединения, открывшего сессию, затем вывод из типов
+    /// потоков. `None` — отправитель не сказал, а потоков ещё не было.
+    pub fn is_screen_mirroring(&self) -> Option<bool> {
+        self.declared_screen_mirroring
+            .or_else(|| {
+                self.session_uuid
+                    .as_deref()
+                    .and_then(|uuid| self.player.sessions().screen_mirroring(uuid))
+            })
+            .or(self.inferred_screen_mirroring)
+    }
+
+    /// Связывает соединение с сессией по `sessionUUID`.
+    ///
+    /// Один UUID с того же адреса — это одна сессия: присоединившееся
+    /// соединение получает `id` владельца, чтобы звук не считался вторым
+    /// отправителем. Чужой адрес с тем же UUID сессию не переиспользует.
+    fn bind_session(&mut self, uuid: Option<&str>, declared: Option<bool>) {
+        if let Some(declared) = declared {
+            self.declared_screen_mirroring = Some(declared);
+        }
+        if self.session_uuid.is_some() {
+            return;
+        }
+        let Some(uuid) = uuid.filter(|uuid| !uuid.is_empty()) else {
+            return;
+        };
+        // Отправители присылают UUID и в верхнем, и в нижнем регистре.
+        let uuid = uuid.to_ascii_uppercase();
+        match self
+            .player
+            .sessions()
+            .claim(&uuid, self.id, self.remote, declared)
+        {
+            Claim::Owner => self.owns_session_uuid = true,
+            Claim::Attached(owner) => {
+                debug!(session_uuid = %uuid, owner, "SETUP присоединён к сессии");
+                self.id = owner;
+            }
+            Claim::Foreign(owner) => {
+                warn!(
+                    session_uuid = %uuid,
+                    owner,
+                    peer = %self.remote,
+                    "sessionUUID занят другим отправителем"
+                );
+                return;
+            }
+        }
+        self.session_uuid = Some(uuid);
     }
 
     /// Запрос медиачасти; `None` — не наш.
@@ -526,7 +691,11 @@ impl Media {
                     Some(self.id),
                     "open",
                     "closed",
-                    if streams_only { "TEARDOWN streams" } else { "TEARDOWN" },
+                    if streams_only {
+                        "TEARDOWN streams"
+                    } else {
+                        "TEARDOWN"
+                    },
                 );
                 ok()
             }
@@ -585,7 +754,10 @@ impl Media {
         };
         let redacted = location.split('?').next().unwrap_or(&location);
         if location.starts_with("skd://") {
-            warn!(location = redacted, "FairPlay DRM (skd://) is not supported");
+            warn!(
+                location = redacted,
+                "FairPlay DRM (skd://) is not supported"
+            );
             return Response::to(req, 501);
         }
         info!(location = redacted, start, "HLS /play Content-Location");
@@ -606,13 +778,7 @@ impl Media {
         debug!(scheme, start, "HLS /play");
         // UxPlay starts a video cast in /play; waiting for /rate left video
         // senders that never send it on a connection with no SETUP stuck.
-        self.start_hls(
-            req,
-            options,
-            url,
-            Duration::from_secs_f64(start),
-            false,
-        )
+        self.start_hls(req, options, url, Duration::from_secs_f64(start), false)
     }
 
     /// `POST /rate?value=RATE`: `1.0` starts a pending AirPlay 2 playback or
@@ -648,7 +814,11 @@ impl Media {
         // sender's playlists left the screen dark for a second or more. The
         // player shows the AirPlay mark and retries until `pump` serves the
         // master (`Action::Start`).
-        if let Some(external) = self.hls.as_ref().and_then(|options| options.external.clone()) {
+        if let Some(external) = self
+            .hls
+            .as_ref()
+            .and_then(|options| options.external.clone())
+        {
             match ExternalPlayback::spawn_waiting(
                 external,
                 &fcup.master_url(),
@@ -662,7 +832,10 @@ impl Media {
             }
         }
         let redacted = location.split('?').next().unwrap_or(&location);
-        info!(location = redacted, start, "HLS FCUP: запрошен master playlist");
+        info!(
+            location = redacted,
+            start, "HLS FCUP: запрошен master playlist"
+        );
         Response::to(req, 200)
     }
 
@@ -701,7 +874,11 @@ impl Media {
                 // Decided here, not at the end of the exchange: the sender
                 // stops as soon as it sees the 415.
                 warn!("HLS: FairPlay DRM is not supported; playback refused");
-                if let Some(external) = self.hls.as_ref().and_then(|options| options.external.clone()) {
+                if let Some(external) = self
+                    .hls
+                    .as_ref()
+                    .and_then(|options| options.external.clone())
+                {
                     self.stop_hls();
                     self.show_drm_notice(&external);
                 }
@@ -777,10 +954,7 @@ impl Media {
                         tracing::warn!(target: "hls::playlist", path, "master has no variant yet");
                         return Response::to(req, 404);
                     }
-                    let _ = std::fs::write(
-                        std::env::temp_dir().join("dexp-master.m3u8"),
-                        &body,
-                    );
+                    let _ = std::fs::write(std::env::temp_dir().join("dexp-master.m3u8"), &body);
                     tracing::info!(target: "hls::playlist", path, variants, "master served");
                     body
                 } else {
@@ -793,10 +967,7 @@ impl Media {
                     .replace("http://localhost:", "http://127.0.0.1:")
                     .into_bytes();
                 if path != "/master.m3u8" {
-                    let _ = std::fs::write(
-                        std::env::temp_dir().join("dexp-media.m3u8"),
-                        &body,
-                    );
+                    let _ = std::fs::write(std::env::temp_dir().join("dexp-media.m3u8"), &body);
                 }
                 tracing::info!(target: "hls::playlist", path, len = body.len(), "playlist served");
                 Response::to(req, 200).with_body("application/x-mpegURL; charset=utf-8", body)
@@ -910,7 +1081,11 @@ impl Media {
             Some(external) => (
                 external.duration().map(|d| d.as_secs_f64()).unwrap_or(0.0),
                 external.position().as_secs_f64(),
-                if external.paused() { 0.0 } else { self.hls_rate },
+                if external.paused() {
+                    0.0
+                } else {
+                    self.hls_rate
+                },
                 !external.finished(),
             ),
             None => match &self.hls_playback {
@@ -989,11 +1164,11 @@ impl Media {
             },
         };
         let position = if duration > 0.0 {
-        position.min(duration)
-    } else {
-        position
-    };
-    let body = format!("duration: {duration:.6}\nposition: {position:.6}\n");
+            position.min(duration)
+        } else {
+            position
+        };
+        let body = format!("duration: {duration:.6}\nposition: {position:.6}\n");
         Response::to(req, 200).with_body("text/parameters", body.into_bytes())
     }
 
@@ -1195,6 +1370,14 @@ impl Media {
         let Some(body) = plist_dict(&req.body) else {
             return self.setup_raop(req);
         };
+        // `sessionUUID` бывает и в initial SETUP, и в SETUP потоков: второе
+        // соединение той же сессии должно найтись, а не стать вторым
+        // отправителем. `isScreenMirroringSession` — явное назначение сессии.
+        self.bind_session(
+            body.get("sessionUUID").and_then(Value::as_string),
+            body.get("isScreenMirroringSession")
+                .and_then(Value::as_boolean),
+        );
         let reply = match body.get("streams").and_then(Value::as_array) {
             Some(streams) => self.setup_streams(streams),
             None => self.setup_session(&body).map_err(SetupError::Failed),
@@ -1500,9 +1683,11 @@ impl Media {
 
     fn setup_streams(&mut self, streams: &[Value]) -> Result<Dictionary, SetupError> {
         let mut replies = Vec::new();
+        let mut kinds = Vec::new();
         for s in streams {
             let Some(s) = s.as_dictionary() else { continue };
             let kind = uint(s, "type").unwrap_or(0);
+            kinds.push(kind);
             // Звуковые потоки занимают единственный плеер.
             if matches!(kind, 96 | 103) && !self.player.available(self.id) {
                 return Err(SetupError::Conflict);
@@ -1579,6 +1764,21 @@ impl Media {
                 self.group.set_group(self.id, Some(group.clone()));
             }
             replies.push(Value::Dictionary(r));
+        }
+        // Тип 110 — видео зеркалирования; остальные типы — звук и пульт.
+        if !kinds.is_empty() {
+            let video = kinds.contains(&110);
+            self.inferred_screen_mirroring = Some(video);
+            if let Some(declared) = self.is_screen_mirroring()
+                && declared != video
+            {
+                warn!(
+                    declared,
+                    video,
+                    session_uuid = ?self.session_uuid,
+                    "isScreenMirroringSession не совпадает с типами потоков"
+                );
+            }
         }
         let mut d = Dictionary::new();
         d.insert("streams".into(), Value::Array(replies));
@@ -1660,7 +1860,10 @@ impl Media {
                 ("network_ns", crate::wire::Val::U64(anchor.network_ns)),
                 ("timeline", crate::wire::Val::U64(anchor.timeline)),
                 ("playing", crate::wire::Val::Bool(anchor.playing)),
-                ("rtp_from_request", crate::wire::Val::Bool(d.contains_key("rtpTime"))),
+                (
+                    "rtp_from_request",
+                    crate::wire::Val::Bool(d.contains_key("rtpTime")),
+                ),
             ],
         );
         if self.anchor.is_none_or(|a| a.playing != anchor.playing) {
@@ -1728,7 +1931,13 @@ impl Drop for Media {
     fn drop(&mut self) {
         #[cfg(feature = "hls")]
         self.stop_hls();
-        self.player.time.release_session_peers(self.id.into());
+        // Присоединённое соединение живёт с `id` владельца `sessionUUID`:
+        // снимать часы и gid сессии, которую ведёт другое соединение, оно
+        // не вправе.
+        let attached = self.session_uuid.is_some() && !self.owns_session_uuid;
+        if !attached {
+            self.player.time.release_session_peers(self.id.into());
+        }
         self.player.release(self.id);
         self.player.forget_reported_state(self.id);
         self.stop_tasks();
@@ -1741,8 +1950,13 @@ impl Drop for Media {
         self.control.detach(self.id);
         // Соединение оборвалось без TEARDOWN: сессия отправителя закончилась,
         // иначе gid/card остаются висеть после краткого или долгого разрыва.
-        if !self.rc_only {
+        if !self.rc_only && !attached {
             self.group.set_group(self.id, None);
+        }
+        if self.owns_session_uuid
+            && let Some(uuid) = &self.session_uuid
+        {
+            self.player.sessions().release(uuid, self.id);
         }
     }
 }
@@ -2619,5 +2833,203 @@ mod realtime_state_tests {
                 .and_then(Value::as_signed_integer),
             Some(0)
         );
+    }
+}
+
+/// Связь соединений по `sessionUUID` и явное назначение сессии.
+///
+/// Проверено только синтетическими SETUP: реальный отправитель этих полей в
+/// таком виде не присылал.
+#[cfg(test)]
+mod session_tests {
+    use super::*;
+
+    struct NoGroup;
+
+    impl SessionGroup for NoGroup {
+        fn set_group(&self, _owner: u64, _group: Option<String>) {}
+    }
+
+    fn local() -> IpAddr {
+        "127.0.0.1".parse().unwrap()
+    }
+
+    fn config() -> audio_stream::Config {
+        audio_stream::Config {
+            device: "null".into(),
+            ..Default::default()
+        }
+    }
+
+    fn context(player: &Arc<Player>) -> MediaContext {
+        MediaContext {
+            player: player.clone(),
+            #[cfg(feature = "mirroring")]
+            mirror: None,
+            #[cfg(feature = "hls")]
+            hls: None,
+            #[cfg(feature = "hls")]
+            fcup: None,
+            remote: Remote::default(),
+            mrp: None,
+            pairing_id: "test".into(),
+            session_group: Arc::new(NoGroup),
+        }
+    }
+
+    fn media(ctx: &MediaContext, peer: &str) -> Media {
+        Media::new(ctx, local(), peer.parse().unwrap())
+    }
+
+    fn respond(media: &mut Media, method: &str, body: Dictionary) -> Response {
+        let mut req = Request::new(method, "rtsp://127.0.0.1/1", "RTSP/1.0");
+        req.headers
+            .insert("Content-Type", "application/x-apple-binary-plist");
+        req.body = write_plist(body);
+        media
+            .handle(&req)
+            .expect("SETUP обрабатывается медиачастью")
+    }
+
+    /// SETUP потока типа 103 (буферизованный звук): нужен только `shk`.
+    fn stream_body(shk: u8, extra: &[(&str, Value)]) -> Dictionary {
+        let mut stream = Dictionary::new();
+        stream.insert("type".into(), Value::Integer(103.into()));
+        stream.insert("shk".into(), Value::Data(vec![shk; 32]));
+        let mut body = Dictionary::new();
+        body.insert(
+            "streams".into(),
+            Value::Array(vec![Value::Dictionary(stream)]),
+        );
+        for (key, value) in extra {
+            body.insert((*key).into(), value.clone());
+        }
+        body
+    }
+
+    fn initial(session_uuid: &str, declared: Option<bool>) -> Dictionary {
+        let mut body = Dictionary::new();
+        body.insert("sessionUUID".into(), Value::String(session_uuid.into()));
+        if let Some(declared) = declared {
+            body.insert("isScreenMirroringSession".into(), Value::Boolean(declared));
+        }
+        body
+    }
+
+    #[test]
+    fn registry_attaches_only_the_same_peer_and_releases_by_owner() {
+        let registry = SessionRegistry::default();
+        let peer: IpAddr = "10.0.0.2".parse().unwrap();
+        let other: IpAddr = "10.0.0.9".parse().unwrap();
+        assert_eq!(registry.claim("A1B2", 1, peer, None), Claim::Owner);
+        assert_eq!(
+            registry.claim("A1B2", 2, peer, Some(true)),
+            Claim::Attached(1)
+        );
+        // Назначение запомнилось, даже если его прислало второе соединение.
+        assert_eq!(registry.screen_mirroring("A1B2"), Some(true));
+        assert_eq!(registry.claim("A1B2", 3, other, None), Claim::Foreign(1));
+        registry.release("A1B2", 3);
+        registry.release("A1B2", 2);
+        assert_eq!(registry.len(), 1, "снимает только владелец");
+        registry.release("A1B2", 1);
+        assert!(registry.is_empty());
+        assert_eq!(registry.claim("A1B2", 4, other, None), Claim::Owner);
+    }
+
+    #[test]
+    fn setup_reads_session_uuid_and_declared_purpose() {
+        let player = Arc::new(Player::new(config(), TimeSync::idle(1)));
+        let ctx = context(&player);
+        let mut first = media(&ctx, "10.0.0.2");
+        assert_eq!(
+            respond(&mut first, "SETUP", initial("a1b2", Some(true))).status,
+            200
+        );
+        assert_eq!(first.session_uuid(), Some("A1B2"), "UUID нормализован");
+        assert_eq!(first.is_screen_mirroring(), Some(true));
+
+        // Второе соединение того же отправителя: флага нет, значение берётся
+        // из общей записи сессии.
+        let mut second = media(&ctx, "10.0.0.2");
+        assert_eq!(
+            respond(&mut second, "SETUP", initial("A1B2", None)).status,
+            200
+        );
+        assert_eq!(second.id, first.id);
+        assert_eq!(second.session_uuid(), Some("A1B2"));
+        assert_eq!(second.is_screen_mirroring(), Some(true));
+    }
+
+    #[test]
+    fn another_peer_does_not_take_over_the_session() {
+        let player = Arc::new(Player::new(config(), TimeSync::idle(1)));
+        let ctx = context(&player);
+        let mut first = media(&ctx, "10.0.0.2");
+        assert_eq!(
+            respond(&mut first, "SETUP", initial("A1B2", None)).status,
+            200
+        );
+
+        let mut intruder = media(&ctx, "10.0.0.9");
+        assert_eq!(
+            respond(&mut intruder, "SETUP", initial("A1B2", None)).status,
+            200
+        );
+        assert_ne!(intruder.id, first.id);
+        assert_eq!(intruder.session_uuid(), None, "чужой UUID не присвоен");
+    }
+
+    #[tokio::test]
+    async fn stream_setup_on_a_second_connection_joins_the_session() {
+        let mut player = Player::new(config(), TimeSync::idle(1));
+        player.ownership = Ownership::Reject;
+        let player = Arc::new(player);
+        let ctx = context(&player);
+        let mut first = media(&ctx, "10.0.0.2");
+        assert_eq!(
+            respond(&mut first, "SETUP", initial("A1B2", None)).status,
+            200
+        );
+        assert_eq!(
+            respond(&mut first, "SETUP", stream_body(7, &[])).status,
+            200
+        );
+
+        // Новое соединение без initial SETUP: без UUID политика Reject
+        // ответила бы 409, с UUID это та же сессия.
+        let mut second = media(&ctx, "10.0.0.2");
+        let joined = respond(
+            &mut second,
+            "SETUP",
+            stream_body(9, &[("sessionUUID", Value::String("a1b2".into()))]),
+        );
+        assert_eq!(joined.status, 200);
+        assert_eq!(second.id, first.id);
+        assert_eq!(second.is_screen_mirroring(), Some(false), "только звук");
+
+        // Контроль: соединение без UUID остаётся вторым отправителем.
+        let mut stranger = media(&ctx, "10.0.0.3");
+        assert_eq!(
+            respond(&mut stranger, "SETUP", stream_body(11, &[])).status,
+            409
+        );
+    }
+
+    #[tokio::test]
+    async fn declared_purpose_wins_over_stream_types() {
+        let player = Arc::new(Player::new(config(), TimeSync::idle(1)));
+        let ctx = context(&player);
+        let mut session = media(&ctx, "10.0.0.2");
+        assert_eq!(
+            respond(&mut session, "SETUP", initial("A1B2", Some(true))).status,
+            200
+        );
+        // Потоки только звуковые: из типов вышло бы false, объявление — true.
+        assert_eq!(
+            respond(&mut session, "SETUP", stream_body(7, &[])).status,
+            200
+        );
+        assert_eq!(session.is_screen_mirroring(), Some(true));
     }
 }
