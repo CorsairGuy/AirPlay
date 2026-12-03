@@ -28,7 +28,7 @@
 | `AirPlayReceiver` / `Sender` / `Support` | есть | есть | есть | есть |
 | `AirPlayReceiverKit` / `SenderKit` | есть | `ReceiverKit` нет, `SenderKit` есть | `ReceiverKit` нет | есть |
 | `AirPlayRoutePrediction` | есть | есть | есть | есть |
-| Версия фреймворков | `1005.13.1.1` | не проверена | не проверена | `1005.13.1` |
+| Версия фреймворков | `1005.13.1.1` | не проверена | `1005.13.2.2` | `1005.13.1` |
 | FeatureFlags `AirPlay.plist` | 55 ключей | 63 ключа | 63 ключа (файл побайтно равен tvOS) | 59 ключей |
 
 Таблица флагов HomePod и Apple TV совпадает побайтно: это одна и та же таблица.
@@ -192,7 +192,10 @@ memory grant Active, resistance Interactive, therm ≥ 860, running reason 20806
 `POSIXSpawnType = Interactive`, `UserName = mobile`;
 Mach-сервисы: `com.apple.fairplayd.xpc`, `com.apple.fairplayd.versioned`,
 `com.apple.unfreed` (`HostSpecialPort = 17`). У `fairplayd.H2` на iPhone тот же
-набор XPC, но `KeepAlive` не подтверждён.
+набор XPC; launchd-plist подтверждает `KeepAlive = true`, `RunAtLoad` не задан,
+`UserName = mobile`, `GroupName = mobile`, `POSIXSpawnType = Interactive`,
+`EnableTransactions = false`, `EnablePressuredExit = false`; дополнительно
+объявлена служба `com.apple.fairplayd`.
 
 ### 4.4. Прочее
 
@@ -217,8 +220,7 @@ factors `AirPlaySupport.framework/Trial/default_factors_CORE_MEDIA_AIRPLAY_STORE
 
 | Пробел | Почему | Как добрать |
 | --- | --- | --- |
-| Версии фреймворков tvOS/HomePod | не проверялись | проверить на этих платформах |
-| `fairplayd.H2` launchd-plist | не проверен | проверить на iOS |
+| Версии фреймворков tvOS | не проверена (HomePod — `1005.13.2.2`) | проверить на tvOS |
 | `airplayd` на macOS | живёт в dyld-кэше | разобрать `dyld_shared_cache` |
 | Плагины `AirPlayReceiver` | известны только имена селекторов | раскладки — по строкам |
 | Проверка флагов в рантайме | статика не показывает реальное значение | `defaults read`/`ffctl` на живом устройстве |
