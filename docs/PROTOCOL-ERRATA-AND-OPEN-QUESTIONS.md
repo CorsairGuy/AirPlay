@@ -220,10 +220,10 @@
 - Ограничение по времени: `UISPasteSharingToken`, `_PBSharingTokenTimeoutInterval`, `isSharingTokenValidForPasteboard:token:` — доступ по токену с истечением срока.
 - Блокировка устройства учитывается явно: `deviceIsLocked`, `isDeviceLockedPasteboard`, `setDeviceLockedPasteboard`. Срок жизни и очистка: `deleteIfExpired`, `deletePasteboardNamed:bundleID:teamID:completionBlock:`, `workQueue_deleteOrphanedPasteboardFiles`.
 - Continuity-часть в этом процессе только объявляет и запрашивает: «Advertising general pasteboard over Continuity.» и «Not advertising local-only general pasteboard over Continuity.», `isContinuityPasteboardWithManagedDataAllowed`, `anyContinuityDisplay`, `DRPasteAnnouncementContinuityEndpoint`, а ошибки — «Failed to announce paste due to XPC error» и «Failed to announce deny due to XPC error». Значит объявление и отказ уходят по XPC в другой процесс.
-- Сетевой стороны в этом наборе нет: в `sharingd` обеих платформ строк с `pasteboard` и `sharingToken` — 0. Какой компонент владеет межустройственным каналом, по этим данным не определяется.
+- Сетевой стороны в этом наборе нет: в `sharingd` обеих платформ строк с `pasteboard` и `sharingToken` — 0. Владелец канала установлен отдельно — `useractivityd`, см. R-19; `sharingd` в этой схеме только решает, когда объявлять о готовности обмена (`SFActivityAdvertiserOptionFlagCopyPasteKey`, `shouldScanForCopyPaste`).
 - Отдельный серверный механизм: `requestPatternDetectionsFromPasteboardWithName:...patterns:needValues:` и `PBDataDetective` — распознавание (телефон, адрес и т. п.) выполняется на стороне буфера, а не клиентом.
 - macOS: в системе присутствует агент `com.apple.coreservices.UASharedPasteboardProgressUI` — отдельный индикатор прогресса общей вставки; самого `pasted` в наборе macOS нет, поэтому построчное сравнение между платформами не выполнено.
-- Остаётся неизвестным: сообщения announce/deny/типы/данные на проводе и их кодировка; кто владеет каналом; формат sharing-токена; как выбирается транспорт (BLE-триггер плюс Wi-Fi или инфраструктурная сеть).
+- Остаётся неизвестным: сообщения announce/deny/типы/данные на проводе и их кодировка; формат sharing-токена; как выбирается транспорт (BLE-триггер плюс Wi-Fi или инфраструктурная сеть). Владелец канала определён в R-19: `useractivityd`, локальные серверы `pasted`/`pboard` — его клиенты.
 - Что проверить: копирование на iPhone отдельно при выключенном Bluetooth и выключенном Wi-Fi; вставка на Mac после истечения таймаута токена; вставка при заблокированном устройстве.
 
 ### R-15 — Что из этого реализуемо на Windows
@@ -235,6 +235,96 @@
 | Локальная часть буфера | типы из системного реестра, разделение метаданных и данных, срок жизни, учёт блокировки | Воспроизводимо у себя; для совместимости с iPhone бесполезно без второй половины |
 
 Вывод: ни AirDrop, ни общий буфер Apple на Windows не реализуются совместимо. Всё, что имеет смысл делать, — собственный обмен с явным согласием и сроком жизни, и его нельзя выдавать за AirDrop или Continuity.
+
+### R-19 — Межустройственным каналом общего буфера владеет `useractivityd`, а не `pasted`, `rapportd` или `sharingd` (уточняет R-14, D-03)
+
+Профили: iOS 27.2 (24B119), macOS 27.2 (26B123), tvOS/audioOS 27.2 (24K122).
+Основание — статические plist-файлы запуска и извлечённые строки бинарников;
+сети никто не снимал.
+
+**Ответ.** Общим (межустройственным) буфером владеет
+`useractivityd` из `UserActivity.framework` — тот же агент, что обслуживает
+Handoff. Локальные серверы буфера (`pasted` на iOS и tvOS, `pboard` на macOS)
+являются его клиентами: они держат право
+`com.apple.private.coreservices.useractivityd.sharedpasteboard`, линкуют
+`UserActivity.framework` и сами объявляют службу
+`com.apple.coreservices.uauseractivitypasteboardclient.xpc`. Ни `rapportd`,
+ни `nearbyd`, ни `sharingd` не содержат протокола буфера.
+
+**Службы (MachServices в plist-файлах запуска):**
+
+| Профиль | Задание | Службы |
+| --- | --- | --- |
+| iOS 24B119 | `/System/Library/PrivateFrameworks/Pasteboard.framework/Support/pasted`, пользователь `mobile` | `com.apple.pasteboard.pasted`, `com.apple.coreservices.uauseractivitypasteboardclient.xpc`, `com.apple.pasteboard.cache-delete` |
+| iOS 24B119 | `/System/Library/PrivateFrameworks/UserActivity.framework/Agents/useractivityd` | `com.apple.coreservices.uasharedpasteboardmanager.xpc`, `…uasharedpasteboardaux.xpc`, `…uasharedpasteboardcontroll.xpc` (плюс `lsuseractivity*`) |
+| macOS 26B123 | `/usr/libexec/pboard` (LaunchAgent) | `com.apple.pasteboard.1`, `com.apple.coreservices.uauseractivitypasteboardclient.xpc` |
+| macOS 26B123 | `UserActivity.framework/Agents/useractivityd` (LaunchAgent) | те же три `uasharedpasteboard*` (плюс `lsuseractivity*`, `…simulatorsupport`) |
+| macOS 26B123 | `UserActivity.framework/Agents/UASharedPasteboardProgressUI.app` | `com.apple.coreservices.uasharedpasteboardprogressui.xpc` — отдельный индикатор прогресса общей вставки |
+| tvOS 24K122 | `UserActivity.framework/Agents/useractivityd` | те же три `uasharedpasteboard*`; локального сервера буфера в наборе нет |
+
+Имя `…uauseractivitypasteboardclient.xpc` принадлежит именно локальному
+серверу буфера, а `…uasharedpasteboardmanager.xpc` — агенту. То есть клиент и
+менеджер разнесены по разным процессам, и это видно по объявленным службам, а
+не по названиям классов.
+
+**`pasted` — только локальная половина.** В бинарнике iOS 24B119:
+
+- линкуется `UserActivity.framework`, используется класс `UASharedPasteboard`,
+  есть `NSXPCConnection` с именем `UAToPasteboardConnection` — канал к агенту,
+  а не к сети;
+- категория `PBPasteboardModel(ContinuityPasteboard)`:
+  `workQueue_saveGeneralPasteboardFromContinuityPasteboard:`,
+  `workQueue_removeRemotePasteboardAndRestoreGeneralPasteboard`,
+  `workQueue_reallyFaultMetadataForRemotePasteboard:processInfo:`,
+  `workQueue_reallyFaultDataForRemotePasteboard:processInfo:` — то есть
+  подмена и восстановление общего буфера и ленивая загрузка выполняются здесь;
+- `PBRemotePasteboardItemProviderInputStream` — поток чтения удалённого
+  провайдера; данные приходят как поток, а не целым файлом;
+- обратные вызовы `remotePasteboardAvailable:`,
+  `_remotePasteboardDidBecomeAvailable:`, `requestRemotePasteboardTypesForProcess:withCompletion:`,
+  `requestRemotePasteboardDataForProcess:withCompletion:` — уведомление о
+  появлении удалённого буфера приходит извне, а типы и данные запрашиваются
+  отдельно;
+- объявления: `announcePasteForPasteboard:auditTokenInfo:` и
+  `pasteAnnoucementForPasteboard:auditTokenInfo:loadContext:timeout:` (опечатка
+  `Annoucement` — в самом селекторе), отказы — через тот же канал;
+- строк с `rapport`, `CompanionLink`, `IDS`, `AWDL`, `WiFiP2P`, `nearbyd`
+  нет: транспорт внутри `pasted` не реализован.
+
+Чтобы не спутать слои: сообщения «Advertising general pasteboard over
+Continuity» и `DRPasteAnnouncementContinuityEndpoint` из R-14 — это подготовка
+объявления в своём процессе, а не отправка по сети.
+
+**Отрицательные результаты (извлечённые строки, счётчик `pasteboard`):**
+
+| Бинарник | Строк | `pasteboard` | Что есть вместо этого |
+| --- | --- | --- | --- |
+| macOS `rapportd` | 14 337 | 0 | 7 строк про Handoff (`CallHandoff`, `ProxHandoff`, `com.apple.handoff.*`), службы `CompanionLink`, `RPPairing`, `RemoteDisplay` |
+| macOS `nearbyd` | 35 328 | 0 | нет |
+| macOS `sharingd` | 30 707 | 0 | `SFActivityAdvertiserOptionFlagCopyPasteKey`, `shouldScanForCopyPaste`, журнал `scanForCopyPaste:` |
+| macOS `mediacontinuityd` | 374 | 0 | нет |
+| tvOS `rapportd` | 1 616 | 0 | 83 639 байт дампа строк; как у macOS |
+| iOS `sharingd` | 2 690 | 0 | та же строка журнала с `scanForCopyPaste` |
+
+Поэтому уточнение к R-14: в `sharingd` действительно нет ни `pasteboard`, ни
+`sharingToken`, но слой «копирование» там есть — флаг рекламы
+`SFActivityAdvertiserOptionFlagCopyPasteKey` и решение `shouldScanForCopyPaste`.
+Значит `sharingd` решает, *когда* объявить о готовности обмена и участвовать в
+сканировании (через nearbyd/BLE), а сами типы и данные буфера через него не
+идут. `rapportd` остаётся ниже: у него ноль специфичных для буфера имён, и
+если он и переносит байты, то как непрозрачный поток — это надо проверять
+снятием, а не строками.
+
+**Статус:** владение каналом и разделение ролей — подтверждено по plist-файлам
+запуска и строкам трёх сборок. Транспорт (Rapport/CompanionLink, BLE плюс
+Wi-Fi, IDS или иное), кодировка сообщений и формат sharing-токена — не
+установлены: бинарника `useractivityd` в наборе нет.
+
+**Что проверить:** снять XPC-обмен `pasted` ↔ `useractivityd` (имена сообщений
+`announce`/`deny`/`fault` уже известны); проверить, устанавливается ли канал
+при выключенном Bluetooth и при выключенном Wi-Fi по отдельности; сопоставить
+момент появления `remotePasteboardAvailable:` с записями `rapportd` и
+`nearbyd`, чтобы увидеть, кто именно доставил уведомление.
 
 ## Aerial: каталог, модель, выбор сцен и кэш (3 декабря 2026)
 
@@ -437,7 +527,7 @@ FairPlay и композиции — признак (имена, строки ж
 | U-05 | MRP | Полные значения полей protobuf, framing, корреляция ответов, now-playing, очереди, групповое состояние и восстановление после разрыва. | Векторы с неизвестными/повторёнными полями, разные версии и реальные команды. |
 | U-06 | Companion | Объявление `_companion-link._tcp`, OPACK, состояние pair-verify, ограничения пульта и взаимодействие с MRP. | Независимые векторы и устройства; имя сервиса само не раскрывает формат. |
 | U-07 | AirDrop | Обнаружение, согласие, каналы, аутентификация и передача файлов. | Отдельный профиль и сценарии отправки/приёма; не считать AirDrop частью AirPlay. См. R-13. |
-| U-08 | Clipboard/Handoff | Обнаружение соседнего устройства, типы/запрос данных буфера, срок жизни, доступ и ограничения iOS. | Тесты пользовательского согласия и различных состояний приложения; совместимость с Windows пока не доказана. См. R-14, R-15. |
+| U-08 | Clipboard/Handoff | Транспорт канала `useractivityd` (Rapport, BLE плюс Wi-Fi, IDS), кодировка сообщений announce/deny/fault, формат sharing-токена и сроки. | Снять XPC между `pasted` и `useractivityd`, затем сетевой обмен; проверить Bluetooth и Wi-Fi по отдельности. См. R-14, R-19, R-15. |
 | U-09 | Aerial | Сетевой обмен каталога, длительности сцен, переходы, выбор между вариантами и совместимость с защищённым медиа. Схема каталога macOS и модель tvOS разобраны. | Проверить скачанный манифест против встроенного, снять длительности и переходы, подтвердить или снять признак FairPlay. См. R-16, R-17, R-18; не утверждать DRM по одному имени службы. |
 | U-10 | Windows | Раздельные устройства аудио/видео, таймстемпы, выбор сетевого интерфейса, переносимость библиотек и длительные сессии. | Тестовая матрица ОС/сети/кодеков, деградация сети и несколько устройств. |
 
@@ -457,7 +547,7 @@ FairPlay и композиции — признак (имена, строки ж
 | --- | --- | --- | --- |
 | D-01 | tvOS 27.2 / audioOS 27.2, 24K122 | Для синхронизации присутствует служба `clocksyncd`; её реализации в двух указанных профилях идентичны побайтно. Встречаются имена `TSDgPTPClock`, `GrandmasterID`, `IOTimeSyncUnicastUDPv4PtPPort`, `IOTimeSyncUnicastUDPv6PtPPort`. | Применяемые в каждом типе AirPlay-сессии параметры, формат и порядок пакетов, путь задержки и отклонение часов. Идентичность одного компонента не доказывает идентичность остальной системы. |
 | D-02 | iOS 27.2 / 24B119 | В `airplayd` присутствует идентификатор `com.apple.timesync.ptp.manager`. | Какая ветка сеанса обращается к нему, каким интерфейсом и всегда ли она требуется. |
-| D-03 | iOS 27.2 / 24B119 | В `pasted` присутствуют имена операций `ContinuityPasteboard` и сообщения о запросе типов и данных удалённого буфера. | Формат межустройственного запроса, правила доступа, активация в фоне и совместимость со сторонним узлом. Локальный идентификатор не является сетевым endpoint. Уточнено в R-14. |
+| D-03 | iOS 27.2 / 24B119 | В `pasted` присутствуют имена операций `ContinuityPasteboard` и сообщения о запросе типов и данных удалённого буфера. | Формат межустройственного запроса, правила доступа, активация в фоне и совместимость со сторонним узлом. Локальный идентификатор не является сетевым endpoint. Уточнено в R-14; владелец канала — `useractivityd`, см. R-19. |
 | D-04 | macOS 27.2 / 26B123 | `mediaremoted` настроен на локальные службы `com.apple.mediaremoted.xpc`, `com.apple.mediacontrol.xpc` и уведомления изменения громкости DACP/AirPlay. | Сопоставление этих локальных событий с MRP/DACP-командами на сети и конкретными состояниями воспроизведения. |
 | D-05 | tvOS 27.2 / 24K122 | В `rapportd` присутствуют `_companion-link._tcp` и имена операций PairVerify. | Точное объявление TXT, версия OPACK, порядок сообщений и условия авторизации; наличие имён не доказывает успешное сопряжение. |
 | D-06 | tvOS 27.2 / 24K122 | В модели Aerial встречаются сущности `Asset`, `Category`, `Subcategory`, `User` и имена `remoteURLs`, `pointsOfInterest`, `includeInShuffle`, `playOrder`, `previewImageURL`. Разобрано в R-17: типы полей, отсутствие связей, история v2…v6; формат каталога — в R-16. | Смысл объявленных как `NSUUID` полей `pointsOfInterest` и `remoteURLs`, их соответствие JSON и то, используется ли v6 на устройстве. |
