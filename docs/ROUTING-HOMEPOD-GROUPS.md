@@ -10,6 +10,20 @@
 
 Это не доказывает, что нажатие само запускает аудиопоток: оно открывает управление маршрутами; выбор, изменение топологии и фактический транспорт — отдельные действия. Наличие кнопки и её условия видимости по этим интерфейсам не восстановлены.
 
+### Добавление выбранных маршрутов
+
+В `addRoutesToGroup:completion:` сначала вызывается `outputDevicesForRoutes:`. При положительном результате `_shouldAddPredictedDeviceToOuputDevices:` в список дополнительно включается `predictedDevice`. Затем проверяется `supportsQueueHandoff`: если он включён, выбирается `migrateToOrAddOutputDevices:initiator:withReplyQueue:completion:`. Если выключен, дополнительно проверяется `activeActivityExistsForBundle:` для приложения, показывающего карточку: при положительном результате выбирается та же операция, иначе — `addOutputDevices:initiator:withReplyQueue:completion:`. Обе операции получают `initiator`, очередь ответа и completion.
+
+`createGroupFromOutputDevices:queue:completion:` обращается к `createEndpointWithOutputDeviceUIDs:queue:completion:`. Эти ветви относятся к управлению маршрутизацией; из них нельзя вывести формат передачи аудио, содержимое команды устройству или гарантию сохранения очереди при миграции.
+
+### Поля описания устройства
+
+В `DeviceInfoMessage` установлены номера protobuf-полей: `supportsSharedQueue` **14**, `sharedQueueVersion` **17**, `logicalDeviceCount` **22**, `tightlySyncedGroup` **23**, `groupUID` **26**, `groupName` **27**, повторяемый `groupedDevices` **28**, `isGroupLeader` **29**, `clusterID` **35**, `clusterLeaderID` **36**, `airPlayGroupID` **42** и `configuredClusterSize` **51**. Значения и обязательность этих полей для разных устройств и состояний не установлены.
+
+В отдельном `AVOutputDeviceDescriptor` подтверждены `isGroupable` **9**, `isDeviceGroupable` **19**, `canRelayCommunicationChannel` **20** и `groupContainsGroupLeader` **28**. Номера относятся к разным сообщениям: например, **28** в `DeviceInfoMessage` — список устройств, а **28** в дескрипторе — булево поле. `canRelayCommunicationChannel` не следует автоматически трактовать как возможность ретрансляции аудио.
+
+В текущей реализации проекта `device_info` выставляет `logicalDeviceCount=1`, `supportsSharedQueue=false`; `topology` выставляет `isGroupable=false` и `canRelayCommunicationChannel=false`. Это установленные значения реализации проекта, а не проверенная причина отсутствия кнопки или инструкция изменить флаги без реализации соответствующего поведения.
+
 ## Группы и маршрутизация на HomePod
 
 В `mediaremoted` существуют:
@@ -26,6 +40,8 @@
 ## Очередь собственного источника
 
 `MRDNowPlayingPlayerClient` хранит `playbackQueue`, `playbackQueueCapabilities`, подписки и методы обновления очереди и отдельных элементов. `MRDNowPlayingPlaybackQueueServer` содержит `handlePlaybackQueueRequest:fromClient:`, `relayPlaybackQueueRequest:withMessage:toNowPlayingClient:backToXpcClient:completion:` и отдельный запрос обложек. `MRDNowPlayingServer` объявляет обработчики установки очереди и уведомления об изменениях, включая отдельные события состава, обложек и возможностей.
+
+`MRDPlaybackQueue` предоставляет `createPlaybackQueueForRequest:cachingPolicy:playerPath:partiallyCachedItems:capabilities:` и `updatePlaybackQueueWithContentItems:fromRequest:`; обложки хранятся в отдельном `MRDPlaybackQueueArtworkCache`, который умеет находить подходящий размер и очищать записи. Это подтверждает раздельные запросы содержимого и изображений в данной модели; правила наполнения и размера запрашиваемого окна ещё не установлены.
 
 Это показывает модель: плеер и его очередь представлены отдельно от клиентского интерфейса; запросы и уведомления проходят через сервер управления воспроизведением. По наличию методов нельзя заключить, что iPhone всегда владеет очередью или что HomePod всегда получает полный список разом. Форматы сообщений, обработка следующего трека, источники контента и разрешения остаются открытыми.
 
