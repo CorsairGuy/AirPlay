@@ -13,7 +13,7 @@
 | C-03 | открыто | Названия metadata bits 15/16 расходятся между описаниями. Код назначает bit 15 `METADATA_PROGRESS`, bit 16 `METADATA_ARTWORK`; [wire reference](AIRPLAY-WIRE-SPEC.md) отмечает противоположное именование в одном из описаний. Сохранять числовые значения, не переименовывать на основании одного имени; проверить по независимым сценариям progress/artwork. | [device](../crates/device/src/lib.rs), [тесты](../crates/device/tests/capability_bits.rs); уточнено в R-02 |
 | C-04 | открыто | Комментарий в коде `MIRROR_RECEIVER` о том, что «только» такой mask заставляет iOS 18 присылать `ekey`, нельзя считать универсальным правилом всех сборок, моделей и режимов. Проверить разные маски и переговоры при неизменных остальных настройках. | [device](../crates/device/src/lib.rs), [wire reference §2](AIRPLAY-WIRE-SPEC.md); уточнено в R-03 |
 | C-05 | исправлено в этом реестре | В [COMPONENTS-AND-NAMING](COMPONENTS-AND-NAMING.md) есть историческое описание Companion как заглушки и отдельного бинарника. Текущий статус описывает экспериментальную реализацию Companion и библиотечный runtime. Проверять актуальное дерево и не переносить состояние старого среза на текущую ветку. | [STATUS](STATUS.md), [companion](../crates/companion/) |
-| C-06 | открыто | Строки с `fairplay-client`, именами FairPlay или сообщениями о защищённом буфере не доказывают, что конкретный материал, заставка или поток защищён DRM. AirPlay pairing/FairPlay setup, транспортное шифрование и лицензирование защищённого контента необходимо документировать отдельно. | [FAIRPLAY-V2](FAIRPLAY-V2.md), [SECURITY](SECURITY.md) |
+| C-06 | открыто | Строки с `fairplay-client`, именами FairPlay или сообщениями о защищённом буфере не доказывают, что конкретный материал, заставка или поток защищён DRM. AirPlay pairing/FairPlay setup, транспортное шифрование и лицензирование защищённого контента необходимо документировать отдельно. | [FAIRPLAY-V2](FAIRPLAY-V2.md), [SECURITY](SECURITY.md); уточнено в R-07 |
 
 ## Проверено по коду (`a8fb636`)
 
@@ -51,11 +51,86 @@
 - Тест `built_in_mirror_mask_preserves_its_current_bits` проверяет лишь то, что константа сохраняет снятые биты 27/40/41/48. Это защита от случайного изменения, а не свидетельство поведения iOS.
 - Что нужно: одна сборка iOS, две маски, отличающиеся только битом 27, при неизменных остальных полях TXT и `/info`; фиксировать приход `ekey`, код ответа `SETUP` и начало потока. До этого нельзя утверждать, что снятие бита 27 необходимо.
 
+## Статически проверено на сборках приёмников (3 декабря 2026)
+
+Срез ниже — по конкретным сборкам: HomePod mini, audioOS 27.2 (24K122) и LG o22, 33.31.68.01, компонент `/usr/sbin/airplay`. Уровень доказательства — **признак**: строки, форматные строки и имена функций присутствуют в этом компоненте этой сборки. Ни один пункт не проверен сетевым обменом, запуском или дизассемблированием, и ни один список не является требованием протокола за пределами названной сборки.
+
+### R-04 — Набор методов и путей различается между двумя приёмниками
+
+| Свойство | HomePod mini 24K122, компонент приёмника | LG o22 33.31.68.01, `/usr/sbin/airplay` |
+| --- | --- | --- |
+| Строка списка методов (одна) | `ANNOUNCE, SETUP, RECORD, PAUSE, FLUSH, TEARDOWN, OPTIONS, GET_PARAMETER, SET_PARAMETER, POST, GET, PUT` | `ANNOUNCE, SETUP, RECORD, PAUSE, FLUSH, FLUSHBUFFERED, TEARDOWN, OPTIONS, POST, GET, PUT` |
+| `GET_PARAMETER` / `SET_PARAMETER` | в списке | отсутствуют в списке |
+| `FLUSHBUFFERED` | отсутствует в списке | в списке |
+| `PAUSE`, `PUT` | в списке | в списке |
+
+Пути, найденные как отдельные строки в тех же компонентах:
+
+| Группа | HomePod mini 24K122 | LG o22 33.31.68.01 |
+| --- | --- | --- |
+| Информация | `/info`, `/server-info` | `/info`, `/diag-info`, `/logs` |
+| Управление воспроизведением | `/command`, `/play`, `/rate`, `/rateandanchortime`, `/scrub`, `/stop`, `/reverse`, `/playback-info`, `/action` | `/command` |
+| Фото и презентация | `/photo`, `/slideshow-features`, `/slideshows/1`, `/present`, `/authorize` | нет в этой сборке |
+| Pairing | `/pair-setup`, `/pair-setup-pin`, `/pair-pin-start`, `/pair-verify`, `/pair-add`, `/pair-remove`, `/pair-list` | те же и `/pairings` |
+| FairPlay / ключи | `/fp-setup`, `/fp-setup2` | `/auth-setup`; строк FPS-путей в этой сборке нет |
+| HomeKit-протокол поверх RTSP | нет в этой сборке | `/accessories`, `/characteristics`, `/config`, `/prepare`, `/resource` |
+| Служебные | `/event`, `/feedback`, `/metrics`, `/perf`, `/configure`, `/ensure-pair-pin`, `/resources`, `/test` | `/feedback`, `/metrics`, `/secure-message`, `/configure`, `/identify`, `/developer`, `/system`, `/test` |
+
+«Нет в этой сборке» — отсутствие строки в одном компоненте, не доказательство отсутствия на устройстве: реализация может жить в другом процессе или библиотеке (у LG рядом есть `airplay-adaptor` и приложение `LunaExecutable`, у Apple — тот же приёмник в другом процессе).
+
+Следствие: оба приёмника объявляют `PAUSE` и `PUT`, но расходятся в `GET_PARAMETER`/`SET_PARAMETER` против `FLUSHBUFFERED`. Список методов нельзя считать инвариантом протокола и нельзя выводить совместимость из совпадения одной строки.
+
+Сверка с текущим RX проекта ([rx.rs](../services/media/src/rx.rs), один диспетчер): обрабатываются `ANNOUNCE`, `SETUP`, `RECORD`, `FLUSH`, `FLUSHBUFFERED`, `SETRATEANCHORTIME`, `SETPEERS`/`SETPEERSX`, `SET_PARAMETER`, `GET_PARAMETER`, `TEARDOWN`, `POST /fp-setup`, `POST /fp-setup2` (отказ 421), `POST /command`, `/play`, `/action`, `/rate`, `/stop`, `/scrub`, `/playback-info`, `PUT /setProperty`, `POST|GET /getProperty`, `/feedback`, `/audioMode`, HLS-пути. В диспетчере нет `PAUSE`, `PUT` вне `/setProperty`, `/reverse`, `/volume`, `/server-info`, `/event`, `/present`, `/photo`, `/slideshow-features`. Нужно ли их добавлять — открытый вопрос: неизвестно, требует ли какая-либо отправляющая сборка этих вызовов для успешного сценария, и ответ нельзя получить из наличия строк у приёмника.
+
+### R-05 — Представление features и statusFlags: что подтверждено, а что нет
+
+- В обеих сборках присутствует одна и та же форматная строка `0x%X,0x%X`; в HomePod она соседствует с ключами `features`, `featuresEx`, `statusFlags`, `txtAirPlay`, в LG — с теми же ключами и `pairing.features`.
+- Что это даёт: два 32-битных слова в одном текстовом значении, без ведущих нулей. **Порядок аргументов из форматной строки не выводится** — она одинаково читается при `low,high` и `high,low`. Для утверждения о порядке нужен снятый TXT с известной маской, а не строка формата. Разделение на два слова само по себе подтверждает, что 64-битная маска в тексте не помещается в одно число.
+- В HomePod присутствует имя `_APAdvertiserInfoCreateAPSFeaturesFromTXTRecordEx` — разбор features из TXT-записи отдельной функцией. Это признак пути, а не описание формата: какие ключи и какой порядок она принимает, из имени не следует.
+- В HomePod есть формат лога ` SystemFlags=0x%04X` — то есть системные/статусные флаги печатаются как 16-битное значение. Это относится к логу этой сборки; связь с полем `statusFlags` в `/info` или с TXT-ключом `sf` не доказана.
+- Остаётся неизвестным: какие биты `featuresEx` дублируют `features`, а какие добавляются; ширина `statusFlags` в `/info` и `sf` в TXT (16 или 32 бита); правило, по которому приёмник выбирает между `features` и `featuresEx` при ответе.
+
+### R-06 — Модель сессий и вытеснение (HomePod mini 24K122)
+
+Признаки в компоненте приёмника:
+
+- Четыре вида сессий в сообщениях: `Started audio session`, `Started video session`, `Started %@ presentation session`, `music mode video`; идентификатор сессии печатается как `%u` (32-битный), идентификатор устройства — как `0x%llx` (64-битный), рядом трёхсимвольный признак `(%c%c%c)`.
+- Явные решения о замене: `*** Hijacking <kind> session ID %u, device 0x%llx for <kind> device 0x%llx` и `### Denying interruption of <kind> from device 0x%llx for <kind> from device 0x%llx`. То есть новая сессия либо вытесняет текущую, либо получает отказ — по паре «вид новой сессии → вид текущей».
+- Идемпотентность по идентификатору: `Ignoring stop <kind> with stale session ID %u ... (current session ID %u, device 0x%llx)`. Остановка с устаревшим ID не завершает текущую сессию.
+- Имена функций того же компонента: `_APReceiverSessionManagerCanHijack`, `_APReceiverSessionManagerHijack`, `_APReceiverSessionManagerSetAsMainAirPlaySession`, `_APReceiverSessionManagerUpdateAndNotifyReceiverSessionState`, `_APReceiverRequestProcessorHijackAndBecomeMainSession`, `_DowngradeSessionIfEligible`, `_IgnoreTerminationForSession`, тип `AirPlayReceiverSessionTerminationReason`.
+- `Rejecting PIN UI for device 0x%llx while session(s) are active (%c%c%c)` — запрос PIN не показывается при активных сессиях.
+
+Что это даёт: у приёмника есть понятие основной сессии и политики вытеснения, отдельной от простого «кто последний подключился», и есть понижение сессии вместо завершения. Что остаётся неизвестным: что кодируют три символа; полная матрица «кто кого вытесняет» для аудио, видео, презентации и music mode; от чего зависит выбор между вытеснением и отказом (приоритет вида, политика конфигурации или состояние UI). Ни одна из строк не проверена обменом.
+
+### R-07 — FairPlay, транспортные ключи и PWD разделены (HomePod mini 24K122)
+
+- FairPlay-часть вынесена в отдельный помощник с по-сессионными FPS-сессиями: `APReceiverFairPlayHelperCreate`, `apReceiverFairPlayHelper_SetupFPSession`, `APReceiverFairPlayHelperCopyAuthorizeItemResponseIntoBuffer|IntoDictionary`, `apReceiverFairPlayHelper_CopyPICResponseData`, `APReceiverFairPlayHelperProcessFPInfo`. Имена указывают на авторизацию элемента (item), то есть на путь защищённого контента, а не на транспорт.
+- Транспортные ключи задаются отдельно и по-разному для звука и экрана: `APReceiverAudioSessionRealTimeSetSecurityInfo(void *, const uint8_t *, const uint8_t *)` — два буфера (ключ и IV); `aprscreen_SetSecurityInfoAES(..., const uint8_t *, const uint8_t *)` и `aprscreen_SetSecurityInfoChaCha(..., const uint8_t *, size_t)` — для экрана в этой сборке есть и AES, и ChaCha20; расшифровка кадра — `aprscreen_decryptBuffer`.
+- Есть отдельный механизм защиты отображения: `<PWDKeyExchange> ... protectionBits=0x%x`, `Auxiliary screen session reusing PWD context ... (clientDeviceID=%llu, protectionBits=0x%x)`, `Display protection change detected to lower level, from 0x%x --> 0x%x. Terminating the session`.
+
+Следствие для C-06: наличие FairPlay-помощника, FPS-сессий и `protectionBits` не доказывает лицензирование защищённого контента в конкретном сценарии — в этой сборке это раздельные механизмы (авторизация элемента / ключи транспорта / защита отображения), и ни один не проверен запуском. Остаётся неизвестным: как связаны ключ звука и ключ кадра, откуда берётся nonce для ChaCha20, какие уровни кодирует `protectionBits` и почему понижение уровня завершает сессию.
+
+### R-08 — Две подсистемы времени: RTCP-NTP и gPTP
+
+- В компоненте приёмника есть NTP-клиент поверх RTCP: `APReceiverNTPClientCreate(Boolean, Boolean, sockaddr_ip, int, AirTunesClockRef, ...)`, `ntpClient_sendRequest`, `ntpClient_processResponse(APReceiverNTPClientRef, APSRTCPTimeSyncPacket *, const AirTunesTime *)`. Типы в сигнатурах — RTCP-пакет синхронизации времени и `AirTunesTime`; это подтверждает существование обмена, но не даёт байтового формата.
+- Отдельно от этого существует сообщение времени внутри аудиосессии: `audioSession_timingProcessTimeAnnounce(..., const APSNetworkTime *, uint32_t, const APReceiverAudioSessionTimeAnnounceCommand *)`, `audioSession_handleTimeAnnounceIfNeeded`, `audioSession_logTimeAnnounce`. То есть время приходит ещё и командой в потоке сессии, с 32-битным полем и структурой `APSNetworkTime`.
+- Grandmaster присутствует как 64-битный идентификатор: `... at NetworkTime: %f; using GM 0x%016llx` (лог первого ненулевого PCM-пакета) и `using GM 0x%016llx` для обнаруженного ненулевого сэмпла.
+- В сборках `clocksyncd` (tvOS 27.2 и audioOS 27.2, 24K122) присутствуют счётчики обслуживания, характерные для 802.1AS: `Sync Counter`, `PDelay Request/Response/FollowUp Counter`, `Delay Request/Response Counter`, `Raw Delay`, `Propagation Delay`, `Maximum/Minimum ... Delay`, `Port Type: Unicast UDPv4 PtP` / `UDPv6 PtP` / `Link Layer PtP`, `Local Clock Port Number`. Это счётчики и типы портов, а не формат пакетов; вывод о применении gPTP в сессии AirPlay из них не следует.
+
+Что остаётся неизвестным: как `APSNetworkTime` соотносится с полями RTCP-пакета (смещения, типы, порядок байтов); какой из двух путей задаёт якорь воспроизведения для буферизованного звука и для зеркалирования; что происходит при смене grandmaster и при потере gPTP-участника; используется ли NTP-клиент вообще, если сессия объявила PTP. В проекте сейчас есть two-step gPTP с Announce/FollowUp и peer-delay ([clock](../crates/clock/src/)), NTP-часы для RX ([timesync](../services/timesync/src/)) и TimeAnnounce в TX зеркалирования ([mirror](../services/media/src/tx/mirror.rs)); соответствие этих трёх путей приёмнику не проверено.
+
+### Блокеры статического сравнения
+
+- Отправитель iOS в собранном наборе представлен только тонким `/usr/libexec/airplayd` (в нём почти нет протокольных строк); реализации отправителя в виде отдельных библиотек нет. Сравнение «отправитель ↔ приёмник» на уровне полей поэтому остаётся открытым.
+- У Apple TV 4K (tvOS 27.2, 24K122) в наборе есть только тонкий `airplayd` и `Info.plist` приёмника без исполняемого файла.
+- LG `airplay` — 32-битный ARM EABI5, stripped; дизассемблирование и трассировка вызовов не выполнялись, выводы остаются на уровне символов и строк.
+- Ни для одной сборки нет захвата обмена: все утверждения выше — статические признаки, а не наблюдённое поведение.
+
 ## Неизвестные данные по направлениям
 
 | ID | Область | Вопрос | Что нужно для проверки |
 | --- | --- | --- | --- |
-| U-01 | Discovery | Значения всех feature/status bits, `featuresEx`, взаимное влияние TXT и `/info`; 32-битные части маски и неизвестные биты не терять. | Тесты с одной изменяемой возможностью и наблюдением переговоров на нескольких версиях. |
+| U-01 | Discovery | Значения всех feature/status bits, `featuresEx`, взаимное влияние TXT и `/info`; 32-битные части маски и неизвестные биты не терять. | Тесты с одной изменяемой возможностью и наблюдением переговоров на нескольких версиях. См. R-05. |
 | U-02 | Audio/video | Профиль-зависимые порядок SETUP/RECORD, типы потоков, кодеки, ключевые поля и обработка ошибок. | Векторы и проверка отправитель↔приёмник по отдельным профилям; ответ 200 сам по себе не подтверждает воспроизведение. |
 | U-03 | PTP/NTP | Выбор источника часов, grandmaster, домены, задержка пути, коррекция частоты и переход после потери участника. | Временные метки, пакеты, дрейф и фактическое аудиовыведение; NTP и PTP не считать взаимозаменяемыми. |
 | U-04 | FairPlay | Граница `/fp-setup`, pair-setup/verify, ключей сеанса и защищённого контента; различия v2/v3/mode. | Независимые корректные и отрицательные векторы для конкретного профиля; не приравнивать совпадение длины к успешной авторизации. |
