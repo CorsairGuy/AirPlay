@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Трасса (`services/media/src/wire.rs`): тело-plist теперь описывается составом, а не одним отпечатком — `bk.<ключ>` = тип и длина (`string:36`, `data:6`, `array:2`, `integer`), ключи отсортированы, для `ekey`/`eiv`/`shk` только `len:<n>`, свыше 64 ключей — `bk_skipped`. Значения не пишутся. `tools/wire_report.py` печатает состав секцией `bodies` и склеивает одинаковые тела одного метода и пути. Проверено unit-тестами формата и синтетической трассой; живой прогон с отправителем не снимался.
 - AirPlay 1 sender: a separate RAOP profile now parses `_raop._tcp` TXT, negotiates PCM or uncompressed ALAC, performs OPTIONS/ANNOUNCE/SETUP/RECORD, sends RTP audio (optional AES-CBC), sets volume and tears down. A local fake receiver verifies the sequence, SDP, volume body and decrypted ALAC payload. RSA key exchange, NTP anchoring and hardware compatibility are explicitly not implemented.
 - Live group: verified join/leave and per-speaker failure through the existing SessionPool; a failed member can be removed and rejoined on the same endpoint without restarting surviving receivers. PTP is unchanged and no acoustic synchronization was measured.
 - MRP card: a reconnecting controller now receives the current track snapshot on subscribe instead of waiting for the next sender event; added tests for artwork replacement/cleanup, pause/resume and reconnect. Verified with the test client only, not an iPhone.

@@ -26,12 +26,18 @@
 | `sess` | число или `null` | идентификатор медиасессии ядра |
 | `f` | объект | поля события; порядок ключей сохраняется |
 
+Тело-словарь описывается составом, а не отпечатком:
+
+```json
+{"v":1,"seq":4,"ts":1764752401044,"up_ms":44.100,"src":"core","ev":"rtsp.request","sess":null,"f":{"method":"SETUP","path":"/streams","peer":"192.168.1.20","h.content-type":"application/x-apple-binary-plist","body_len":812,"bk.acl":"array:2","bk.deviceID":"data:6","bk.ekey":"len:72","bk.sessionUUID":"string:36","bk.shk":"len:32","bk.streams":"array:1","bk.timingPort":"integer"}}
+```
+
 ## События
 
 | `ev` | Кто пишет | Поля |
 | --- | --- | --- |
-| `rtsp.request` | ядро | `method`, `path`, `peer`, `body_len`, `body`, значения безопасных заголовков `h.*` |
-| `rtsp.response` | ядро | `method`, `path`, `status`, `dur_us`, `body_len`, `body`, `h.*` |
+| `rtsp.request` | ядро | `method`, `path`, `peer`, `h.*`, `body_len`, состав тела `bk.*`/`bk_skipped` либо отпечаток `body` |
+| `rtsp.response` | ядро | `method`, `path`, `status`, `dur_us`, `h.*`, `body_len`, состав тела `bk.*`/`bk_skipped` либо отпечаток `body` |
 | `info.card` | ядро | `features`, `features_txt`, `status_flags`, `model`, `srcvers`, `accessory_type` |
 | `session.state` | ядро | `from`, `to`, `reason` |
 | `timing.anchor` | ядро | `rate`, `rtp`, `network_ns`, `timeline`, `playing`, `rtp_from_request` |
@@ -40,13 +46,34 @@
 | `app.lifecycle` | Windows | `component`, `action` |
 | `app.viewer` | Windows | `state`, `pid` |
 
-`body` — 16 шестнадцатеричных цифр FNV-1a 64 от тела. Это отпечаток для
-корреляции, не криптографический хеш и не доказательство содержимого:
-одинаковое тело даёт одинаковую строку, разные тела почти всегда разные.
+## Тела
+
+| Поле | Когда пишется | Значение |
+| --- | --- | --- |
+| `body_len` | всегда | длина тела в байтах |
+| `bk.<ключ>` | тело разобралось как plist-словарь | тип и длина значения, ключи отсортированы по имени |
+| `bk.ekey`, `bk.eiv`, `bk.shk` | там же | только `len:<n>` — ни типа, ни значения |
+| `bk_skipped` | в словаре больше 64 ключей | сколько ключей не попало в строку |
+| `body` | тело не словарь: SDP, бинарь, пустое | 16 hex FNV-1a 64 |
+
+Типы в `bk.*`: `string:<байты>`, `data:<байты>`, `array:<элементы>`,
+`dictionary:<элементы>`, а также `integer`, `real`, `boolean`, `date`, `uid`
+(длины у них нет) и `other` — на случай новой варианты в `plist::Value`.
+
+Значения не пишутся никогда: ни для обычных ключей, ни для `ekey`, `eiv`,
+`shk`. Отсортированный состав отвечает на вопрос «какие поля прислал
+отправитель», но не на вопрос «что в них». Для разобранного словаря отпечаток
+не пишется: его заменяет состав. Отпечаток остаётся только там, где больше
+ничего сказать нельзя, — иначе одинаковые тела перестали бы склеиваться.
+
+Разбор идёт тем же парсером с ограничением вложенности, что и в приёмнике
+(`rtsp::plist::parse`), поэтому раздутое тело не снимает стек и в трассе.
+Предел — 64 ключа на строку: тело приходит из сети и не должно раздувать лог.
 
 ## Что в трассу не попадает
 
-- Тела запросов и ответов. Пишутся только длина и отпечаток.
+- Значения полей тела: только имена ключей, типы и длины; для `ekey`, `eiv`
+  и `shk` — только длина.
 - Значения заголовков сопряжения и идентичности: `Authorization`,
   `Apple-Challenge`, `Apple-Response`, `X-Apple-HKP`, `X-Apple-CloudKX`,
   `X-Apple-Session-ID`, `X-Apple-StreamID`, `X-Apple-Device-ID`, cookies.
@@ -64,6 +91,7 @@
 | C-03, C-04, U-01: объявленные биты | `info.card`: `features`, `features_txt`, `status_flags`; отчёт раскладывает биты 15/16/17/27 |
 | R-06: состояния сессии | `session.state` и `pair.complete` |
 | R-08: якорь и часы | `timing.anchor`: `rate`, `rtp`, `network_ns`, `timeline` |
+| Состав полей, которые прислал отправитель | `bk.*` у `SETUP` и `ANNOUNCE`: ключи с типами и длинами; отчёт печатает их секцией `bodies` |
 | Группа | `media.group`: `peers`, `grouped` |
 | Windows-сторона | события `src=win`: что именно запущено и на каком порту |
 
@@ -84,6 +112,19 @@ python tools/interop.py --client pyatv
 python tools/wire_report.py /tmp/airplay-interop-1234.jsonl
 python tools/wire_report.py trace.jsonl --require GET /info
 ```
+
+Отчёт печатает состав тел отдельной секцией; одинаковые тела одного метода и
+пути склеиваются (`x2`):
+
+```
+bodies:
+  request  ANNOUNCE rtsp://x/1  len=214
+    digest: cbf29ce484222325 (body is not a plist dictionary)
+  request  SETUP /streams  len=812  x2
+    keys: acl=array:2 deviceID=data:6 ekey=len:72 sessionUUID=string:36 shk=len:32 streams=array:1 timingPort=integer
+```
+
+Значений здесь нет ни одного: секция показывает ровно то, что записала трасса.
 
 На этой машине `cargo` по умолчанию собран под MSVC, а ядро собирается
 GNU-инструментарием MSYS2:

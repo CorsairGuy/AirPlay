@@ -60,6 +60,15 @@ def bits(mask, index):
     return (mask >> index) & 1
 
 
+def body_spec(fields):
+    """Composition of a plist body from its `bk.*` fields, as recorded."""
+    keys = OrderedDict()
+    for key in sorted(fields):
+        if key.startswith("bk."):
+            keys[key[len("bk."):]] = fields[key]
+    return keys
+
+
 def analyse(events):
     out = OrderedDict()
     out["events"] = len(events)
@@ -76,6 +85,37 @@ def analyse(events):
     out["calls"] = {key: {"count": count, "statuses": statuses[key]} for key, count in sorted(calls.items())}
     out["requests"] = len(requests)
     out["responses"] = len(responses)
+
+    # Тела: состав plist-словаря (`bk.*`) или отпечаток для всего остального.
+    # Одинаковые тела одного метода и пути считаются вместе.
+    bodies = OrderedDict()
+    for event in events:
+        if event["ev"] not in ("rtsp.request", "rtsp.response"):
+            continue
+        fields = event["f"]
+        if "body_len" not in fields:
+            continue
+        keys = body_spec(fields)
+        if not keys and "body" not in fields:
+            continue
+        entry = OrderedDict()
+        entry["kind"] = event["ev"].split(".", 1)[1]
+        entry["method"] = fields.get("method")
+        entry["path"] = fields.get("path")
+        entry["len"] = fields.get("body_len")
+        if keys:
+            entry["keys"] = keys
+        if "bk_skipped" in fields:
+            entry["skipped"] = fields["bk_skipped"]
+        if "body" in fields:
+            entry["digest"] = fields["body"]
+        signature = json.dumps(entry, ensure_ascii=False)
+        if signature in bodies:
+            bodies[signature]["count"] += 1
+        else:
+            entry["count"] = 1
+            bodies[signature] = entry
+    out["bodies"] = list(bodies.values())
 
     methods = sorted({e["f"].get("method") for e in requests if e["f"].get("method")})
     paths = sorted({e["f"].get("path") for e in requests if e["f"].get("path")})
@@ -141,6 +181,21 @@ def emit_text(report, invalid, path):
         print(f"  {str(info['statuses']):<14} {key}")
     if not report["calls"]:
         print("  (none)")
+    print("\nbodies:")
+    if not report["bodies"]:
+        print("  (none)")
+    for body in report["bodies"]:
+        line = f"  {body['kind']:<8} {body['method']} {body['path']}  len={body['len']}"
+        if body["count"] > 1:
+            line += f"  x{body['count']}"
+        print(line)
+        if body.get("keys"):
+            rendered = " ".join(f"{key}={value}" for key, value in body["keys"].items())
+            print(f"    keys: {rendered}")
+            if body.get("skipped"):
+                print(f"    (+{body['skipped']} keys not recorded)")
+        elif body.get("digest"):
+            print(f"    digest: {body['digest']} (body is not a plist dictionary)")
     print("\nregistry:")
     print(f"  R-04 methods seen: {', '.join(report['methods']) or '-'}")
     print(f"       HomePod list covered: {', '.join(report['covered_homepod']) or '-'}")
