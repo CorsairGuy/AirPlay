@@ -2,9 +2,9 @@
 
 Здесь перечислены 38 имеющихся примеров, а не все возможные иконки пикера. О том, какие поля могут влиять на выбор и что ещё предстоит проверить, см. [Выбор и покрытие](SELECTION-AND-COVERAGE.md).
 
-Иконки вырезаны из записи экрана iPhone 28.11.2026. Поля `model` и `at` взяты из конфигурации тестовых объявлений. Название устройства — расшифровка модели; иконка может изображать другое устройство. `нет` означает, что поле не объявлялось. Это экспериментальные значения для внешнего вида, а не подтверждение совместимости AirPlay.
+Поля `model` и `at` описывают отображённые примеры. Название устройства — расшифровка модели; иконка может изображать другое устройство. `нет` означает, что поле не объявлялось. Эти значения характеризуют внешний вид, а не подтверждают совместимость AirPlay.
 
-Исходная запись 384×848: мелкие детали ограничены качеством видео. Дубликаты сохранены для сравнения.
+Иллюстрации примеров имеют ограниченное разрешение. Дубликаты сохранены для сравнения; системные символы приведены ниже.
 
 ![Все иконки по группам](atlas.png)
 
@@ -90,3 +90,41 @@
 | ![UI-13](icons/UI-13.png) | UI-13 | `Watch1,1` | 4 | Apple Watch |
 | ![UI-8](icons/UI-8.png) | UI-8 | `OLED55C4RLA.DRUQLJP` | 6 | Гарнитура (модель объявлена как LG) |
 | ![UI-32](icons/UI-32.png) | UI-32 | `RealityDevice14,1` | 4 | Apple Vision Pro |
+
+## Системные символы маршрутов и групп
+
+Ниже — имена, которые возвращает механизм выбора символов iOS 27.2. Указано основное условие ветви; ранние проверки и состав всей группы могут иметь приоритет. Эти изображения не подтверждают возможность соединения или совместимость конкретной модели. Для каждого доступного имени сохранены три растровых варианта масштаба 3.
+
+| Имя символа | Основное условие | Оригинальный растровый вариант |
+|---|---|---|
+| `hifispeaker.2` | Обнаружена группа колонок (`speakerGroupCount > 0`). | ![hifispeaker.2](picker-symbols/hifispeaker.2.svg-0eb039ddd9c1301d.png) |
+| `tv.and.hifispeaker.fill` | Телевизор с колонкой (`tvAndSpeakerCount > 0`). | ![tv.and.hifispeaker.fill](picker-symbols/tv.and.hifispeaker.fill.svg-fc54101ed72ae8d2.png) |
+| `hifispeaker.and.appletv.fill` | Apple TV и Hi-Fi колонка. | ![hifispeaker.and.appletv.fill](picker-symbols/hifispeaker.and.appletv.fill.svg-3c1a2be23153dbf5.png) |
+| `hifispeaker.and.homepod.fill` | HomePod и Hi-Fi колонка. | ![hifispeaker.and.homepod.fill](picker-symbols/hifispeaker.and.homepod.fill.svg-c81ef33b9e42482d.png) |
+| `hifispeaker.and.homepodmini.fill` | HomePod mini и Hi-Fi колонка. | ![hifispeaker.and.homepodmini.fill](picker-symbols/hifispeaker.and.homepod.mini.fill.svg-cd7c500592d73cea.png) |
+| `hifispeaker.2.fill` | Две или более Hi-Fi колонок. | ![hifispeaker.2.fill](picker-symbols/hifispeaker.2.fill.svg-07a528b6b0169870.png) |
+| `hifispeaker.fill` | Одна или более Hi-Fi колонок. | ![hifispeaker.fill](picker-symbols/hifispeaker.fill.svg-e4068b3476a964b6.png) |
+| `tv.and.mediabox` | Приставка (`setTopCount > 0`, в частности тип `at=2`). | ![tv.and.mediabox](picker-symbols/tv.and.mediabox.svg-c463a61084d9dee6.png) |
+| `mediastick` | TV stick (`tvStickCount > 0`, в частности `at=3`). | ![mediastick](picker-symbols/mediastick.svg-8e133011f8b8461e.png) |
+| `tv` | Телевизор (`tvCount > 0`, в частности `at=1`). | ![tv](picker-symbols/tv.svg-ad808daa5aaa9945.png) |
+| `macbook` | Mac без разрешённого индивидуального символа. | ![macbook](picker-symbols/macbook.svg-9268a062b8f1048e.png) |
+| `person.2.fill` | Более одной пары наушников. | ![person.2.fill](picker-symbols/person.2.fill.svg-207c92f8642d8330.png) |
+| `headphones` | Наушники. | ![headphones](picker-symbols/headphones.svg-0450766f19f8383e.png) |
+| `speaker.bluetooth.fill` | Bluetooth-колонка. | ![speaker.bluetooth.fill](picker-symbols/speaker.bluetooth.fill.svg-c89478df0ee838c0.png) |
+| `carplay` | CarPlay. | ![carplay](picker-symbols/carplay.svg-65c9037f26baea2c.png) |
+| `car.fill` | Автомобиль. | ![car.fill](picker-symbols/car.fill.svg-78d4b219b5af997b.png) |
+| `beatslogo` | Устаревший тип Beats; актуальное имя ресурса `beats.logo`. | ![beatslogo](picker-symbols/beats.logo.svg-e5cbc9dfc41e5717.png) |
+| `vision.pro.fill` | Vision без разрешённого индивидуального символа. | ![vision.pro.fill](picker-symbols/vision.pro.fill.svg-8c0028c19f9c9c2f.png) |
+| `display` | Дисплей. | ![display](picker-symbols/display.svg-557c1621055eff4d.png) |
+| `hearingdevice.ear` | Слуховой аппарат. | ![hearingdevice.ear](picker-symbols/hearingdevice.ear.svg-5840266434bbea54.png) |
+| `earpods` | EarPods. | ![earpods](picker-symbols/earpods.svg-ac2965c4feb8162d.png) |
+| `smartphone` | Телефон. | ![smartphone](picker-symbols/smartphone.svg-4ec170f10f20ee15.png) |
+| `ipad` | Планшет. | ![ipad](picker-symbols/ipad.svg-4be2b9e9690495b0.png) |
+| `watchface.applewatch.case` | Носимое устройство. | ![watchface.applewatch.case](picker-symbols/watchface.applewatch.case.svg-1abf180b867c79a6.png) |
+| `desktopcomputer` | Настольный компьютер. | ![desktopcomputer](picker-symbols/desktopcomputer.svg-d9ae5e87360fe2e5.png) |
+| `laptopcomputer` | Ноутбук. | ![laptopcomputer](picker-symbols/laptopcomputer.svg-0c927120a7cdab49.png) |
+| `gamecontroller.fill` | Игровая консоль. | ![gamecontroller.fill](picker-symbols/gamecontroller.fill.svg-0ae1584f5f88ad06.png) |
+| `globe.fill` | Веб-маршрут. | ![globe.fill](picker-symbols/globe.fill.svg-f6657c29e1f84c8d.png) |
+| `speaker.wave.2.fill` | Запасной символ, когда конкретное имя не получено. | ![speaker.wave.2.fill](picker-symbols/speaker.wave.2.fill.svg-90ecef7bfa3f0e03.png) |
+
+Управление через `model`, `at` и `features`, порядок проверок и границы подтверждения описаны в [разборе выбора](SELECTION-AND-COVERAGE.md).
