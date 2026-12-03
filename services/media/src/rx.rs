@@ -420,6 +420,7 @@ impl Media {
             }
             ("ANNOUNCE", _) => self.raop.announce(req),
             ("SETUP", _) => {
+                crate::wire::state("core", Some(self.id), "idle", "setup", "SETUP");
                 #[cfg(feature = "hls")]
                 {
                     self.cast_v2 = true;
@@ -431,6 +432,7 @@ impl Media {
                 self.setup(req)
             }
             ("RECORD", _) => {
+                crate::wire::state("core", Some(self.id), "setup", "recorded", "RECORD");
                 #[cfg(feature = "hls")]
                 {
                     self.hls_v2_recorded = true;
@@ -459,6 +461,15 @@ impl Media {
             ("SETPEERS", _) | ("SETPEERSX", _) => {
                 let peers = parse_peers(&req.body);
                 let grouped = other_receivers(&req.body, &self.sender_addrs) > 0;
+                crate::wire::emit(
+                    "core",
+                    "media.group",
+                    Some(self.id),
+                    &[
+                        ("peers", crate::wire::Val::U64(peers.len() as u64)),
+                        ("grouped", crate::wire::Val::Bool(grouped)),
+                    ],
+                );
                 self.grouped = grouped;
                 self.player
                     .with(self.id, |s| s.playout().set_grouped(grouped));
@@ -510,6 +521,13 @@ impl Media {
                     }
                 }
                 info!("TEARDOWN");
+                crate::wire::state(
+                    "core",
+                    Some(self.id),
+                    "open",
+                    "closed",
+                    if streams_only { "TEARDOWN streams" } else { "TEARDOWN" },
+                );
                 ok()
             }
             ("POST", "/command") => self.sender_command(req),
@@ -1630,6 +1648,21 @@ impl Media {
             },
         };
         debug!(?anchor, rate, "SETRATEANCHORTIME");
+        // Якорь — единственное место, где известны и RTP-метка, и сетевое
+        // время: по нему в трассе проверяется модель часов (R-08).
+        crate::wire::emit(
+            "core",
+            "timing.anchor",
+            Some(self.id),
+            &[
+                ("rate", crate::wire::Val::F64(rate)),
+                ("rtp", crate::wire::Val::U64(anchor.rtp as u64)),
+                ("network_ns", crate::wire::Val::U64(anchor.network_ns)),
+                ("timeline", crate::wire::Val::U64(anchor.timeline)),
+                ("playing", crate::wire::Val::Bool(anchor.playing)),
+                ("rtp_from_request", crate::wire::Val::Bool(d.contains_key("rtpTime"))),
+            ],
+        );
         if self.anchor.is_none_or(|a| a.playing != anchor.playing) {
             self.player.events.playing(anchor.playing);
         }

@@ -8,4 +8,5 @@ pub mod raop;
 pub mod rx;
 pub mod track_queue;
 pub mod tx;
+pub mod wire;
 pub use codec;
