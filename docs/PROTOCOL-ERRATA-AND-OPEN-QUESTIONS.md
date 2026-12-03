@@ -571,10 +571,12 @@ extension point `com.apple.wallpaper`. Подробности и таблицы 
 **Что это меняет.** Утверждение R-18 «анимации перехода надо проверять на
 устройстве» остаётся верным, но причина теперь точная: реализации перехода в
 расширении нет вообще. Слой, в котором живёт композитинг, — приватный
-`WallpaperExtensionKit`, и в извлечённом срезе его нет вместе с
-`WallpaperAgent` (`/System/Library/CoreServices/WallpaperAgent.app`, Mach
-`com.apple.wallpaper`). Поэтому crossfade, кривая перехода, стоп-кадр и handoff
-в заставку из этого набора не выводятся; ни одна строка среза их не описывает.
+`WallpaperExtensionKit`; его бинарник в системном томе этого образа
+отсутствует (он в dyld shared cache, а каталога кэша в образе нет).
+`WallpaperAgent` при этом извлечён и разобран отдельно — см. R-22. Поэтому
+crossfade, кривая перехода и стоп-кадр из этого набора по-прежнему не
+выводятся, хотя общая схема агента (две живые поверхности, мультиплексор
+слоёв, пауза пересчёта desktop effects) уже известна.
 `WallpaperDestination` (desktop/screenSaver) подтверждает, что оба режима —
 один механизм, но не порядок смены поверхностей.
 
@@ -610,6 +612,62 @@ extension point `com.apple.wallpaper`. Подробности и таблицы 
 **Статус:** проверка кода, не поведения. Ни один пункт не подтверждает, что
 реальный отправитель пришлёт эти поля или отреагирует на их отсутствие.
 
+### R-22 — WallpaperAgent: режимы презентации, две поверхности и пауза desktop effects (уточняет R-20)
+
+Срез: macOS 27.2, `26B123`. Из того же расшифрованного APFS-тома извлечены
+`/System/Library/CoreServices/WallpaperAgent.app/Contents/MacOS/WallpaperAgent`
+(5 222 224 байта), `Wallpaper.appex` (панель Settings,
+`com.apple.Wallpaper-Settings.extension`) и `/usr/libexec/wallpaperexportd`.
+Манифест с SHA-256, строки и импортируемые символы — в репозитории артефактов
+`devices/apple/macos/27.2-26B123` (`extracted-wallpaper/`, `strings/`,
+`symbols/`); разбор — `WALLPAPER-LIFECYCLE.md` там же. Ниже — только то, что
+читается из классов, импортов и логов агента; исполнение не снималось.
+
+- Режимы презентации в логах: `default`, `locked`, `idle`.
+  `GlobalPresentationModeResolver` выводит их из утверждений дисплеев
+  (`displayAssertionsToPresentationModes`), `PresentationModeObserver`
+  рассылает изменения. Энергетика — `PowerManagement`,
+  `SystemSleepController`, `IOPMConnection*`, `wallpaperHostDidWake`.
+- Обновление идёт диффом: `needsWallpaperUpdate: Presentation Mode |
+  Activity State | System Appearance | Display Descriptor | Debug
+  Backgrounds: '%s' -> '%s'`; смена только свойств — отдельная ветка
+  `Updating shared wallpaper for properties only change`.
+- Смена содержимого анимируется: `Updating shared wallpaper for content
+  change using animation for display %s`. Старый экземпляр живёт до таймера:
+  `SharedWallpaper`, `SharedWallpaperLifeCycleState`,
+  `SharedWallpaperRemovalScheduler`, `shared-wallpaper-removal`,
+  `Marking shared wallpaper … as inactive. Will be purged in next
+  resolution.`, отмена и `reactivate`.
+- Композитинг — у агента: `LayerMultiplexer`, `LayerObserver(s)`,
+  `updateLayers(displayAssertions:debugOverlays:)`; расширение отдаёт только
+  `WallpaperProxy.layer: CALayer` и `snapshot() -> WallpaperSnapshot(surface:)`.
+- Пересчёт эффектов рабочего стола на время анимации выключается:
+  `DesktopEffectsCalculationUpdater` → приватный
+  `_SLSTransactionSetDesktopEffectsCalculationIsEnabled` (entitlement
+  `com.apple.private.skylight.desktop-effects`), строки `Disabling desktop
+  effects calculations (locked|idle presentation mode)` и отложенное
+  включение `Scheduling timer to defer enabling desktop effects calculations
+  until animations complete.`
+- Заставка — отдельная ветка `WallpaperCore`: `ScreenSaverWallpaper` с
+  `starting animation`/`stopping animation`, `WallpaperScreenSaverWindow`
+  поверх легаси `ScreenSaverWindow`, `ScreenSaverModules`/`ScreenSaverView`,
+  `useAsDesktopWallpaperAndIdleWallpaper`, отказ `Deny using system screen
+  saver as both wallpaper and screen saver for '%s'`.
+- Выбор сцены по солнцу/часу/теме существует как API фреймворка
+  (`SolarTrigger`, `HourTrigger`, `AppearanceTrigger` с
+  `DesktopPictureDynamicStyle`), но к Aerial 27.2 не применим: в его
+  манифесте этих полей нет (R-20). Ротация Aerial — `onContentEnd` /
+  `afterDuration`; у `ShuffleFrequency` есть ещё `afterSleep` и `onWakeUp`.
+- Экспорт для окна входа: `ExportedWallpaperController` →
+  `wallpaperexportd` → `/var/db/Wallpapers` + Preboot
+  (`ExportUpdatePrebootTask`); снимок передаётся как `IOSurface`.
+
+**Границы.** Дизассемблирование не выполнялось, поэтому длительность, кривая
+и то, какое именно свойство анимируется, не установлены; неизвестно также,
+делает ли crossfade агент или `VideoWallpaper`. Отсутствие строк про
+«заморозку стола перед заставкой» не отрицает её — в агенте есть только
+`starting animation`.
+
 ## Неизвестные данные по направлениям
 
 | ID | Область | Вопрос | Что нужно для проверки |
@@ -622,7 +680,7 @@ extension point `com.apple.wallpaper`. Подробности и таблицы 
 | U-06 | Companion | Объявление `_companion-link._tcp`, OPACK, состояние pair-verify, ограничения пульта и взаимодействие с MRP. | Независимые векторы и устройства; имя сервиса само не раскрывает формат. |
 | U-07 | AirDrop | Обнаружение, согласие, каналы, аутентификация и передача файлов. | Отдельный профиль и сценарии отправки/приёма; не считать AirDrop частью AirPlay. См. R-13. |
 | U-08 | Clipboard/Handoff | Транспорт канала `useractivityd` (Rapport, BLE плюс Wi-Fi, IDS), кодировка сообщений announce/deny/fault, формат sharing-токена и сроки. | Снять XPC между `pasted` и `useractivityd`, затем сетевой обмен; проверить Bluetooth и Wi-Fi по отдельности. См. R-14, R-19, R-15. |
-| U-09 | Aerial | Сетевой обмен каталога, внутренние типы `remoteURLs`/`pointsOfInterest`, единицы POI, длительности сцен, переходы, выбор между вариантами и совместимость с защищённым медиа. Схема каталога macOS и Core Data-граф tvOS разобраны; граница «расширение / WallpaperExtensionKit» установлена. | Получить runtime downloaded manifest и сопоставить с bundled fallback, изучить secure-unarchive values из базы, снять длительности и переходы, подтвердить или снять признак FairPlay. См. R-16, R-17, R-18, R-20; не утверждать DRM по одному имени службы. |
+| U-09 | Aerial | Сетевой обмен каталога, внутренние типы `remoteURLs`/`pointsOfInterest`, единицы POI, длительности сцен, переходы, выбор между вариантами и совместимость с защищённым медиа. Схема каталога macOS и Core Data-граф tvOS разобраны; граница «расширение / WallpaperExtensionKit» установлена. | Получить runtime downloaded manifest и сопоставить с bundled fallback, изучить secure-unarchive values из базы, снять длительности и переходы, подтвердить или снять признак FairPlay. См. R-16, R-17, R-18, R-20, R-22; не утверждать DRM по одному имени службы. |
 | U-10 | Windows | Раздельные устройства аудио/видео, таймстемпы, выбор сетевого интерфейса, переносимость библиотек и длительные сессии. | Тестовая матрица ОС/сети/кодеков, деградация сети и несколько устройств. |
 
 ## Минимальный формат новой записи
