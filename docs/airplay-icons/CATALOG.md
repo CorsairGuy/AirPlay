@@ -85,7 +85,7 @@
 
 | `model` | Имя в реестре → актуальное имя | Системный вариант |
 |---|---|---|
-| `AudioAccessory5,1` | `homepodmini` → `homepod.mini` | [PNG](picker-symbols/homepod.mini.svg-e76d7ca34aacdb0b.png) |
+| `AudioAccessory5,1` | `homepodmini` → `homepod.mini` | [PNG](picker-symbols/homepod.mini.fill.svg-3c13b8d3851f3e54.png) |
 | `Device1,8218` | `beats.pill.fill` | [PNG](picker-symbols/beats.pill.fill.svg-f26e12bd61fd06a0.png) |
 | `iPhone1,2` | `iphone.gen1` | [PNG](picker-symbols/iphone.gen1.svg-e2f9e48573e4e922.png) |
 | `iPhone15,2` | `iphone.gen3` | [PNG](picker-symbols/iphone.gen3.svg-632dce284d65ad05.png) |

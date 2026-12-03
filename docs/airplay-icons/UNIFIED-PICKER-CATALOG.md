@@ -2,6 +2,8 @@
 
 Единый список включает модели из прежнего каталога и системные значки маршрутов и групп iOS 27.2. Значения ниже обозначают **обоснованную классификацию или кандидат для проверки**, а не гарантированное изображение на любом отправителе. `model` и `at` влияют на тип маршрута; окончательный результат зависит также от особенностей устройства, разрешения модели и состава группы.
 
+Фотоподобные изображения и символы могут различаться в пикере. На сравнении `macstudio.fill` отличается от `macmini.gen3.fill`; второй соответствует форме с двумя отверстиями справа.
+
 Статусы: **код** — ветвь выбора установлена; **iOS-реестр** — имя символа связано с моделью в реестре iOS; **macOS-реестр** — кандидат из реестра macOS, не подтверждённый на iOS; **открыто** — нужное сочетание полей или символ не установлены. Знак `—` означает неизвестное значение, а не инструкцию убрать поле.
 
 | Системное изображение и символ | `model` | `at` | Условия и достоверность |
@@ -9,9 +11,9 @@
 | ![tv](picker-symbols/tv.svg-ad808daa5aaa9945.png) `tv` | `—` | 1 | **Код:** классификация по `at`; конкретная модель стороннего устройства не установлена. Более ранние проверки могут изменить результат. |
 | ![tv.and.mediabox](picker-symbols/tv.and.mediabox.svg-c463a61084d9dee6.png) `tv.and.mediabox` | `—` | 2 | **Код:** классификация по `at`; конкретная модель стороннего устройства не установлена. Более ранние проверки могут изменить результат. |
 | ![mediastick](picker-symbols/mediastick.svg-8e133011f8b8461e.png) `mediastick` | `—` | 3 | **Код:** классификация по `at`; конкретная модель стороннего устройства не установлена. Более ранние проверки могут изменить результат. |
-| ![appletv](picker-symbols/appletv.svg-77fc5323aaec3121.png) `appletv` | `AppleTV3,2` | нет | **Код + кандидат:** `model` с префиксом `AppleTV`, без распознанного `at` → класс Apple TV; символ для конкретного маршрута не подтверждён. |
-| ![homepod](picker-symbols/homepod.svg-e47c4a9dd77b3e24.png) `homepod` | `AudioAccessory1,1` | нет | **Код + кандидат:** без распознанного `at` префикс даёт класс HomePod; точный вариант зависит от модели и ресурса. |
-| ![homepodmini](picker-symbols/homepod.mini.svg-e76d7ca34aacdb0b.png) `homepodmini` | `AudioAccessory5,1` | нет | **Код + кандидат:** без распознанного `at` префикс даёт класс HomePod; точный вариант зависит от модели и ресурса. |
+| ![appletv.fill](picker-symbols/appletv.fill.svg-3c18f427e41294d9.png) `appletv.fill` | `AppleTV3,2` | нет | **Код + кандидат:** `model` с префиксом `AppleTV`, без распознанного `at` → класс Apple TV; символ для конкретного маршрута не подтверждён. |
+| ![homepod.fill](picker-symbols/homepod.fill.svg-ea4e9f584b516253.png) `homepod.fill` | `AudioAccessory1,1` | нет | **Код + кандидат:** без распознанного `at` префикс даёт класс HomePod; точный вариант зависит от модели и ресурса. |
+| ![homepodmini.fill](picker-symbols/homepod.mini.fill.svg-3c13b8d3851f3e54.png) `homepodmini.fill` | `AudioAccessory5,1` | нет | **Код + кандидат:** без распознанного `at` префикс даёт класс HomePod; точный вариант зависит от модели и ресурса. |
 | ![beats.pill.fill](picker-symbols/beats.pill.fill.svg-f26e12bd61fd06a0.png) `beats.pill.fill` | `Device1,8218` | — | **iOS-реестр / открыто:** символ модели известен, корректные сетевые поля и условия появления не установлены. |
 | ![airpods](picker-symbols/airpods.svg-0404bb83aece4801.png) `airpods` | `AirPods1,1` | — | **macOS-реестр / открыто:** кандидат символа известен, корректные сетевые поля и результат на iOS не установлены. |
 | ![airpods.pro.gen1](picker-symbols/airpods.pro.gen1.svg-144d590632955aac.png) `airpods.pro.gen1` | `AirPodsPro1,1` | — | **macOS-реестр / открыто:** кандидат символа известен, корректные сетевые поля и результат на iOS не установлены. |
@@ -30,11 +32,10 @@
 | ![ipodtouch](picker-symbols/ipod.touch.svg-81cd598890f6f983.png) `ipodtouch` | `iPod2,1` | 5 | **iOS-реестр:** для класса iOS подходит `at=5`; соответствие конкретного варианта пикеру нужно проверить. |
 | ![macbook.gen2](picker-symbols/macbook.gen2.svg-e6b445141bfaccc9.png) `macbook.gen2` | `MacBookPro18,3` | 4 | **macOS-реестр / кандидат:** `at=4` задаёт класс Mac; символ конкретной модели на iOS не подтверждён. |
 | — | `MacBook10,1` | 4 | **открыто:** `at=4` задаёт класс Mac, но модельный символ не установлен. |
-| ![desktopcomputer](picker-symbols/desktopcomputer.svg-d9ae5e87360fe2e5.png) `desktopcomputer` | `iMacPro1,1` | 4 | **macOS-реестр / кандидат:** `at=4` задаёт класс Mac; символ конкретной модели на iOS не подтверждён. |
-| ![macstudio](picker-symbols/macstudio.svg-f324d8ee9ec684b5.png) `macstudio` | `Mac13,1` | 4 | **macOS-реестр / кандидат:** `at=4` задаёт класс Mac; символ конкретной модели на iOS не подтверждён. |
-| — | `Mac14,3` | 4 | **открыто:** `at=4` задаёт класс Mac, но модельный символ не установлен. |
-| ![macmini.gen3.fill](picker-symbols/macmini.gen3.fill.svg-4dabf57e44206281.png) `macmini.gen3.fill` | `Mac16,10` | 4 | **iOS-реестр:** `at=4` задаёт класс Mac; конкретный вариант зависит от разрешения модели. |
-| ![macmini.gen3.fill](picker-symbols/macmini.gen3.fill.svg-4dabf57e44206281.png) `macmini.gen3.fill` | `Mac16,11` | 4 | **iOS-реестр:** `at=4` задаёт класс Mac; конкретный вариант зависит от разрешения модели. |
+| ![desktopcomputer](picker-symbols/desktopcomputer.svg-d9ae5e87360fe2e5.png) `desktopcomputer` | `iMacPro1,1` | 4 | **macOS-реестр / кандидат:** `at=4` задаёт класс Mac; символ конкретной модели на iOS не подтверждён; системный общий вариант для категории настольного компьютера. |
+| ![macstudio.fill](picker-symbols/macstudio.fill.svg-6908b3a2b14c0bed.png) `macstudio.fill` | `Mac13,1` | 4 | **macOS-реестр / кандидат:** `at=4` задаёт класс Mac; символ конкретной модели на iOS не подтверждён. |
+| ![macmini.gen2.fill](picker-symbols/macmini.gen2.fill.svg-0a80b4498f499916.png) `macmini.gen2.fill` | `Mac14,3` | 4 | **открыто:** `at=4` задаёт класс Mac, но это визуальный кандидат, точное соответствие модели не подтверждено. |
+| ![macmini.gen3.fill](picker-symbols/macmini.gen3.fill.svg-4dabf57e44206281.png) `macmini.gen3.fill` | `Mac16,10`, `Mac16,11` | 4 | **iOS-реестр:** `at=4` задаёт класс Mac; конкретный вариант зависит от разрешения модели. |
 | ![macpro.gen2](picker-symbols/macpro.gen2.svg-0bccc4c95874c153.png) `macpro.gen2` | `MacPro6,1` | 4 | **macOS-реестр / кандидат:** `at=4` задаёт класс Mac; символ конкретной модели на iOS не подтверждён. |
 | ![macpro.gen3](picker-symbols/macpro.gen3.svg-84e25dec6db6f853.png) `macpro.gen3`<br>![macpro.gen3.server](picker-symbols/macpro.gen3.server.svg-8c140b2f50975bd8.png) `macpro.gen3.server` | `MacPro7,1` | 4 | **macOS-реестр / кандидат:** `at=4` задаёт класс Mac; символ конкретной модели на iOS не подтверждён. |
 | ![macpro.gen1](picker-symbols/macpro.gen1.svg-c6bae73b5a10e056.png) `macpro.gen1` | `ADP2,1` | 4 | **macOS-реестр / кандидат:** `at=4` задаёт класс Mac; символ конкретной модели на iOS не подтверждён. |
@@ -49,9 +50,6 @@
 | ![hifispeaker.and.homepodmini.fill](picker-symbols/hifispeaker.and.homepod.mini.fill.svg-cd7c500592d73cea.png) `hifispeaker.and.homepodmini.fill` | — | — | **Код:** HomePod mini и Hi-Fi колонка. Для групп важен состав маршрута; конкретные значения полей определены не для всех случаев. |
 | ![hifispeaker.2.fill](picker-symbols/hifispeaker.2.fill.svg-07a528b6b0169870.png) `hifispeaker.2.fill` | — | — | **Код:** Две или более Hi-Fi колонок. Для групп важен состав маршрута; конкретные значения полей определены не для всех случаев. |
 | ![hifispeaker.fill](picker-symbols/hifispeaker.fill.svg-e4068b3476a964b6.png) `hifispeaker.fill` | — | — | **Код:** Одна или более Hi-Fi колонок. Для групп важен состав маршрута; конкретные значения полей определены не для всех случаев. |
-| ![tv.and.mediabox](picker-symbols/tv.and.mediabox.svg-c463a61084d9dee6.png) `tv.and.mediabox` | — | 2 | **Код:** Приставка (`setTopCount > 0`, в частности тип `at=2`). Для групп важен состав маршрута; конкретные значения полей определены не для всех случаев. |
-| ![mediastick](picker-symbols/mediastick.svg-8e133011f8b8461e.png) `mediastick` | — | 3 | **Код:** TV stick (`tvStickCount > 0`, в частности `at=3`). Для групп важен состав маршрута; конкретные значения полей определены не для всех случаев. |
-| ![tv](picker-symbols/tv.svg-ad808daa5aaa9945.png) `tv` | — | 1 | **Код:** Телевизор (`tvCount > 0`, в частности `at=1`). Для групп важен состав маршрута; конкретные значения полей определены не для всех случаев. |
 | ![macbook](picker-symbols/macbook.svg-9268a062b8f1048e.png) `macbook` | — | 4 | **Код:** Mac без разрешённого индивидуального символа. Для групп важен состав маршрута; конкретные значения полей определены не для всех случаев. |
 | ![person.2.fill](picker-symbols/person.2.fill.svg-207c92f8642d8330.png) `person.2.fill` | — | — | **Код:** Более одной пары наушников. Для групп важен состав маршрута; конкретные значения полей определены не для всех случаев. |
 | ![headphones](picker-symbols/headphones.svg-0450766f19f8383e.png) `headphones` | — | — | **Код:** Наушники. Для групп важен состав маршрута; конкретные значения полей определены не для всех случаев. |
@@ -66,7 +64,6 @@
 | ![smartphone](picker-symbols/smartphone.svg-4ec170f10f20ee15.png) `smartphone` | — | — | **Код:** Телефон. Для групп важен состав маршрута; конкретные значения полей определены не для всех случаев. |
 | ![ipad](picker-symbols/ipad.svg-4be2b9e9690495b0.png) `ipad` | — | — | **Код:** Планшет. Для групп важен состав маршрута; конкретные значения полей определены не для всех случаев. |
 | ![watchface.applewatch.case](picker-symbols/watchface.applewatch.case.svg-1abf180b867c79a6.png) `watchface.applewatch.case` | — | — | **Код:** Носимое устройство. Для групп важен состав маршрута; конкретные значения полей определены не для всех случаев. |
-| ![desktopcomputer](picker-symbols/desktopcomputer.svg-d9ae5e87360fe2e5.png) `desktopcomputer` | — | — | **Код:** Настольный компьютер. Для групп важен состав маршрута; конкретные значения полей определены не для всех случаев. |
 | ![laptopcomputer](picker-symbols/laptopcomputer.svg-0c927120a7cdab49.png) `laptopcomputer` | — | — | **Код:** Ноутбук. Для групп важен состав маршрута; конкретные значения полей определены не для всех случаев. |
 | ![gamecontroller.fill](picker-symbols/gamecontroller.fill.svg-0ae1584f5f88ad06.png) `gamecontroller.fill` | — | — | **Код:** Игровая консоль. Для групп важен состав маршрута; конкретные значения полей определены не для всех случаев. |
 | ![globe.fill](picker-symbols/globe.fill.svg-f6657c29e1f84c8d.png) `globe.fill` | — | — | **Код:** Веб-маршрут. Для групп важен состав маршрута; конкретные значения полей определены не для всех случаев. |

@@ -13,14 +13,14 @@
 | ![tv](picker-symbols/tv.svg-ad808daa5aaa9945.png) `tv` | `AppleTV3,2` | 1 | Тип маршрута iOS; при отсутствии более приоритетных условий. |
 | ![tv.and.mediabox](picker-symbols/tv.and.mediabox.svg-c463a61084d9dee6.png) `tv.and.mediabox` | `AppleTV3,2` | 2 | Тип маршрута iOS; при отсутствии более приоритетных условий. |
 | ![mediastick](picker-symbols/mediastick.svg-8e133011f8b8461e.png) `mediastick` | `AppleTV3,2` | 3 | Тип маршрута iOS; при отсутствии более приоритетных условий. |
-| ![appletv](picker-symbols/appletv.svg-77fc5323aaec3121.png) `appletv` | `AppleTV3,2` | нет | Префикс даёт класс Apple TV в iOS; `appletv` указан для этого класса в реестре macOS. Конечный символ iOS не подтверждён. |
+| ![appletv.fill](picker-symbols/appletv.fill.svg-3c18f427e41294d9.png) `appletv.fill` | `AppleTV3,2` | нет | Префикс даёт класс Apple TV в iOS; `appletv` указан для этого класса в реестре macOS. Конечный символ iOS не подтверждён. |
 
 ## Колонки
 
 | Системный символ | `model` | `at` | Статус и условия |
 |---|---|---:|---|
-| ![homepod](picker-symbols/homepod.svg-e47c4a9dd77b3e24.png) `homepod` | `AudioAccessory1,1` | нет | Префикс даёт класс HomePod в iOS; `homepod` указан для этого класса в реестре macOS. Конечный символ iOS не подтверждён. |
-| ![homepodmini](picker-symbols/homepod.mini.svg-e76d7ca34aacdb0b.png) `homepodmini` | `AudioAccessory5,1` | нет | Реестр iOS; конечный вариант и условия отображения требуют проверки. |
+| ![homepod.fill](picker-symbols/homepod.fill.svg-ea4e9f584b516253.png) `homepod.fill` | `AudioAccessory1,1` | нет | Префикс даёт класс HomePod в iOS; `homepod` указан для этого класса в реестре macOS. Конечный символ iOS не подтверждён. |
+| ![homepodmini.fill](picker-symbols/homepod.mini.fill.svg-3c13b8d3851f3e54.png) `homepodmini.fill` | `AudioAccessory5,1` | нет | Реестр iOS; конечный вариант и условия отображения требуют проверки. |
 | ![beats.pill.fill](picker-symbols/beats.pill.fill.svg-f26e12bd61fd06a0.png) `beats.pill.fill` | `Device1,8218` | 4 | Реестр iOS; конечный вариант и условия отображения требуют проверки. |
 
 ## Наушники
@@ -66,10 +66,9 @@
 
 | Системный символ | `model` | `at` | Статус и условия |
 |---|---|---:|---|
-| ![macstudio](picker-symbols/macstudio.svg-f324d8ee9ec684b5.png) `macstudio` | `Mac13,1` | 4 | Реестр macOS; результат пикера iOS не подтверждён. |
-| — | `Mac14,3` | 4 | Не установлено; нужен разбор разрешения модели. |
-| ![macmini.gen3.fill](picker-symbols/macmini.gen3.fill.svg-4dabf57e44206281.png) `macmini.gen3.fill` | `Mac16,10` | 4 | Реестр iOS; конечный вариант и условия отображения требуют проверки. |
-| ![macmini.gen3.fill](picker-symbols/macmini.gen3.fill.svg-4dabf57e44206281.png) `macmini.gen3.fill` | `Mac16,11` | 4 | Реестр iOS; конечный вариант и условия отображения требуют проверки. |
+| ![macstudio.fill](picker-symbols/macstudio.fill.svg-6908b3a2b14c0bed.png) `macstudio.fill` | `Mac13,1` | 4 | Реестр macOS; результат пикера iOS не подтверждён. |
+| ![macmini.gen2.fill](picker-symbols/macmini.gen2.fill.svg-0a80b4498f499916.png) `macmini.gen2.fill` | `Mac14,3` | 4 | Визуальный кандидат; точное соответствие модели не подтверждено. |
+| ![macmini.gen3.fill](picker-symbols/macmini.gen3.fill.svg-4dabf57e44206281.png) `macmini.gen3.fill` | `Mac16,10`, `Mac16,11` | 4 | Реестр iOS; конечный вариант и условия отображения требуют проверки. |
 | ![macpro.gen2](picker-symbols/macpro.gen2.svg-0bccc4c95874c153.png) `macpro.gen2` | `MacPro6,1` | 4 | Реестр macOS; результат пикера iOS не подтверждён. |
 | ![macpro.gen3](picker-symbols/macpro.gen3.svg-84e25dec6db6f853.png) `macpro.gen3`<br>![macpro.gen3.server](picker-symbols/macpro.gen3.server.svg-8c140b2f50975bd8.png) `macpro.gen3.server` | `MacPro7,1` | 4 | Реестр macOS; результат пикера iOS не подтверждён. |
 | ![macpro.gen1](picker-symbols/macpro.gen1.svg-c6bae73b5a10e056.png) `macpro.gen1` | `ADP2,1` | 4 | Реестр macOS; результат пикера iOS не подтверждён. |
