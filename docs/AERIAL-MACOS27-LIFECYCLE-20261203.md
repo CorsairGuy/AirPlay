@@ -13,29 +13,46 @@
 **Главный вывод, на котором держится всё остальное:** расширение Aerial не
 декодирует и не показывает видео. Оно выбирает файлы, следит за их наличием в
 кэше и отдаёт список в приватный `WallpaperExtensionKit`, который и владеет
-воспроизведением, композитингом и переходами. Всё, что касается «почему
-плавно» и «как именно сменяются кадры», находится по ту сторону этой границы,
-и в данном срезе этой стороны нет.
+воспроизведением и сменой клипов. Часть того, что делает смену плавной, лежит
+не там, а в хосте: агент не снимает старый экземпляр обоев сразу (старый и
+новый живут одновременно), коммутирует слои и откладывает включение
+desktop effects до конца анимации (§3.1). Не лежит в срезе
+другое — сам `WallpaperExtensionKit`: кривая и длительность перехода между
+двумя клипами из этих артефактов не выводятся.
 
 ## 1. Что расширение линкует, а что нет
 
-Список зависимостей бинарника (LC_LOAD_DYLIB) содержит только:
-`WallpaperExtensionKit`, `WallpaperFoundation`, `Wallpaper`, `WallpaperTypes`,
-`WallpaperAnalytics`, `Foundation`, `CoreFoundation`, `CoreGraphics`, `Combine`,
-`ExtensionFoundation`, `Network`, `CoreAnalytics`, `CoreUtils`, `libarchive`,
-`libobjc`, `libSystem` и Swift-оверлеи.
+Бинарник универсальный (три среза: `x86_64` и два `arm64e`); наборы
+зависимостей в них одинаковы. dylib-команд 40: 22 `LC_LOAD_DYLIB` (eager) и
+18 `LC_LAZY_LOAD_DYLIB`.
 
-**AVFoundation, VideoToolbox, CoreMedia в списке отсутствуют.** Нет и вызовов
-`AVPlayer*`, `AVSampleBufferDisplayLayer`, `CALayer`, `CAContext`, `IOSurface`
-в таблицах символов и селекторов. То есть в процессе расширения нет ни
-декодера, ни слоя вывода, ни собственного источника кадров.
+Eager-часть (22): `WallpaperExtensionKit`, `WallpaperFoundation`, `Wallpaper`,
+`WallpaperTypes`, `WallpaperAnalytics`, `Foundation`, `CoreFoundation`,
+`CoreGraphics`, `Combine`, `ExtensionFoundation`, `Network`, `CoreAnalytics`,
+`CoreUtils`, `libarchive`, `libobjc`, `libSystem` и шесть рантаймов Swift —
+`libswiftCore`, `Dispatch`, `Synchronization`, `XPC`, `_Concurrency`, `os`.
 
-Оговорка про графику: в списке есть `libswiftSceneKit`, `libswiftSpriteKit`,
-`libswiftMetalKit`, `libswiftModelIO`, `libswiftQuartzCore`, `libswiftsimd` и
-`__swift_FORCE_LOAD_$_swiftMetal*`. Это autolink от импортированных
-Swift-модулей `Wallpaper*` (типы «графической» обоями), а не доказательство
-того, что код расширения рисует. Собственных обращений к этим фреймворкам в
-символах расширения не найдено, поэтому приписывать ему рендеринг нельзя.
+Lazy-часть (18) — только Swift-оверлеи: `QuartzCore`, `Metal`, `MetalKit`,
+`SceneKit`, `SpriteKit`, `ModelIO`, `CoreImage`, `GLKit`, `Accelerate`,
+`Spatial`, `simd`, `IOKit`, `OSLog`, `CoreAudio`, `ObjectiveC`,
+`UniformTypeIdentifiers`, `CoreFoundation`, `_Builtin_float`.
+
+Что из этого действительно следует: `AVFoundation`, `VideoToolbox`,
+`CoreMedia` и их оверлеев нет ни в одной из двух групп; `AppKit` и `SwiftUI` —
+тоже. Lazy-оверлей загружается только при реальном обращении, а среди 228
+импортируемых символов (по каждому срезу) нет ни `CALayer`, ни `CAContext`, ни `IOSurface`, ни
+`AVPlayer*`/`CMVideo*`/`CVPixelBuffer*`/`VTDecompression*`, ни
+`NSView`/`NSWindow`, ни `NSNotificationCenter`/`addObserver`. То есть
+графические оверлеи объявлены, но кода, который бы ими пользовался, в
+расширении не видно: оно передаёт фреймворку список файлов, а не кадры.
+
+Поэтому утверждение «в зависимостях есть `libswiftQuartzCore` и родня»
+верно и неверно одновременно: они есть как `LC_LAZY_LOAD_DYLIB` и их нет как
+`LC_LOAD_DYLIB`. Само наличие такой команды о рендеринге не говорит ничего —
+Swift-компилятор добавляет оверлей в lazy-список по autolink, если тип из
+модуля упомянут в сигнатурах, даже когда вызовов нет. Так же и символы
+`__swift_FORCE_LOAD_$_swift{QuartzCore,Metal,MetalKit,SceneKit,SpriteKit}`
+ничего не доказывают ни в одну, ни в другую сторону.
 
 ## 2. Контракт, который расширение реализует
 
@@ -58,15 +75,19 @@ Swift-модулей `Wallpaper*` (типы «графической» обоя�
 
 Из этого следуют два важных факта о lifecycle:
 
-1. **Расширение не опрашивает систему.** Ни таймера простоя, ни подписки на
-   блокировку экрана, ни чтения состояния дисплея в символах нет. Всё, что
-   расширение знает о своём положении, приходит параметрами
-   (`destination`, `presentationMode`, `activityState`) в запросе и в
-   `Environment` для каждого элемента ротации.
-2. **Решение «что делать при смене состояния» принимает не расширение.** У
-   него нет кода, который мог бы остановить декодер, снять стоп-кадр или
-   показать его. Значит пауза, заморозка и возобновление выполняются внутри
-   `VideoWallpaper`, то есть в `WallpaperExtensionKit`.
+1. **В импортах расширения нет подписки на системные события.** Нет
+   `NSNotificationCenter`/`addObserver`, нет `CGDisplay*`/`CGS*`/`IOPM*`,
+   нет `NSWorkspace` и нет собственных `Timer`/`DispatchSource`. Всё, что
+   расширение знает о своём положении, приходит параметрами (`destination`,
+   `presentationMode`, `activityState`) в запросе и в `Environment` для
+   каждого элемента ротации. Оговорка: это отсутствие символов, а не
+   доказательство невозможности — опрос мог бы идти через сам
+   `WallpaperExtensionKit`.
+2. **В расширении нет кода работы с кадром.** Оно не может ни остановить
+   декодер, ни снять стоп-кадр, ни показать его: ни одного из нужных для
+   этого API в нём нет. Поэтому пауза и возобновление выполняются внутри
+   `VideoWallpaper` в `WallpaperExtensionKit`. Как именно — из этих
+   артефактов не следует.
 
 ## 3. Хост: кто вызывает расширение
 
@@ -117,16 +138,20 @@ cache, а каталогов `/System/Library/dyld` и
 - Композитинг — на стороне агента: `LayerMultiplexer`, `LayerObserver(s)`,
   `updateLayers(displayAssertions:debugOverlays:)`, а расширение отдаёт
   только `layer: CALayer`.
-- Дорогой пересчёт эффектов рабочего стола на время анимации
-  приостанавливается: `DesktopEffectsCalculationUpdater` вызывает приватный
+- Пересчёт эффектов рабочего стола выключается в режимах `locked`/`idle` и,
+  судя по строкам, остаётся выключенным до конца анимаций:
+  `DesktopEffectsCalculationUpdater` вызывает приватный
   `_SLSTransactionSetDesktopEffectsCalculationIsEnabled` (entitlement
   `com.apple.private.skylight.desktop-effects`), состояние видно в строках
   `Disabling desktop effects calculations (locked|idle presentation mode)` /
   `Enabling … (default presentation mode)`, возврат отложен:
   `Scheduling timer to defer enabling desktop effects calculations until
   animations complete.`
-- Снимок — `IOSurface`, а не картинка: `WallpaperSnapshot(surface:)`,
-  `snapshotAllSpaces(sender:)`, `AnnotatedSnapshot(space:display:snapshot:)`.
+- Снимок существует в двух формах: `WallpaperSnapshot(surface: IOSurfaceRef)`
+  и `WallpaperSnapshot(image: CGImageRef)`; в протоколе агента —
+  `snapshotAllSpaces(sender:)` и `AnnotatedSnapshot(space:display:snapshot:)`,
+  в экспорте — `EncodedExportedWallpaper(surface:metadata:)`. Какая форма в
+  каком сценарии используется, по символам не различить.
 - Экспорт для окна входа — отдельный демон: `ExportedWallpaperController` →
   `wallpaperexportd` → `/var/db/Wallpapers` + Preboot
   (`ExportUpdatePrebootTask`).
@@ -157,28 +182,41 @@ Core Animation у агента используется, но какое сво�
 `includeInShuffle: false`, `showInTopLevel: true`, `preferredOrder` 0/2/3/4.
 `url-*` ключ во всём файле один — `url-4K-SDR-240FPS`.
 
-Отсюда подтверждается механизм «динамических» обоев этой сборки: это **не
-смена по времени суток**, а один логический выбор, внутри которого хост
-подставляет нужный файл по двум осям — `systemAppearance` (light/dark) и
-`orientation` (landscape/portrait). Ровно эти два поля есть и в
-`Video.Variant`, и в `WallpaperCreationRequest`; строки бинарника
-`Unsupported appearance value: %s` и `Unsupported orientation value: %s`
-показывают, что значения манифеста разбираются и проверяются расширением.
+Что из этого следует, а что нет:
 
-Про `solar`: `Video.SolarPosition` в API существует, но в манифесте 27.2 нет
-ни одного поля с `solar`/`altitude`/`azimuth` (0 вхождений). Поэтому
-солнечный выбор варианта в этом наборе данных не задействован; его наличие в
-API — возможность платформы, а не описание текущего поведения.
+- У этих четырёх ассетов **единственные** оси варианта — `appearance` и
+  `orientation`. Ни `solar`, ни `altitude`/`azimuth`, ни ключа
+  `selectableVariantDimensions` в bundled-файле нет (0 вхождений). Другие
+  160 ассетов поля `variant` не имеют вовсе.
+- `variant` есть только у 4 ассетов, `videoGravity` — тоже только у 4;
+  строки бинарника `Unsupported appearance value: %s` и `Unsupported
+  orientation value: %s` показывают, что эти два значения разбираются и
+  проверяются.
+- **Чего данные не доказывают:** что Aerial вообще не выбирает сцену по
+  времени суток. `GG_A_SUNSET/DAY/EVENING/NIGHT` — четыре независимых
+  ассета с разными `id`, разными `localizedNameKey` и `preferredOrder`
+  0/14/21/39; никакой связи между ними в манифесте нет, и является ли их
+  выбор ручным или вычисляемым — из файла не видно.
 
-Про время суток: `GG_A_SUNSET`, `GG_A_DAY`, `GG_A_EVENING`, `GG_A_NIGHT` —
-это **четыре отдельных ассета** в категории Landscapes (подкатегория Golden
-Gate), с `includeInShuffle: true`. Это разные клипы в ротации, а не фазы
-одного «динамического» выбора.
+Про `solar` точнее: в bundled-манифесте 27.2 таких полей нет, **но формат их
+поддерживает** — в бинарнике расширения есть coding-keys `solar`, `altitude`,
+`azimuth`, `appearance`, `orientation`, `selectableVariantDimensions` и тип
+`Video.SolarPosition(altitude:azimuth:)`. То есть парсер готов принять
+солнечную ось, а данные её не задают. Скачиваемый манифест не наблюдался и
+может отличаться от bundled.
+
+Отдельно про `group`: он есть у 44 ассетов и содержит значения вида `21J-1`,
+`19J-1`, `19K-1`. В каждой такой группе лежат разные сцены из разных
+подкатегорий (Golden Gate, Sequoia, Iceland и др.), поэтому это похоже на
+партию поставки/релиза, а не на смысловой набор «время суток». Утверждать
+это уверенно нельзя: семантика ключа в артефактах не описана.
 
 Числа, которые обычно объясняют плавность, здесь тоже видны, но их роль
 ограничена: файлы объявлены как 4K SDR 240 fps (портретный light-вариант —
-40 fps), `videoGravity = resize`, `initialAssetCount = 4` (предзагрузка
-только четырёх динамических вариантов, остальные 160 — по требованию).
+40 fps), `videoGravity = resize`, `initialAssetCount = 4`. Что именно считает
+это поле — не установлено: правдоподобно, что число предустановленных
+ассетов (и тогда остальные 160 из 164 докачиваются), но это гипотеза по
+имени и значению, а не проверенное поведение.
 240 fps источника — факт манифеста; как именно хост использует эти кадры для
 переходов, из манифеста не следует.
 
@@ -198,8 +236,11 @@ Gate), с `includeInShuffle: true`. Это разные клипы в ротац
 - `make` — замыкание, создающее обои на каждый элемент, получая
   `Environment` с `destination`/`presentationMode`/`activityState`.
 
-Подтверждённая часть про «плавность на границе»: смена привязана к концу
-клипа (`onContentEnd`), а не к произвольному моменту, и следующий элемент
+Что здесь действительно подтверждается: триггер смены задаётся вызывающим
+кодом и допускает два варианта — `.onContentEnd` или `.afterDuration`, то
+есть смена может быть привязана к границе клипа **или** к таймеру; какой из
+них передаёт Aerial, из символов не видно (в бинарнике есть только имена
+обоих case'ов в метаданных). И следующий элемент
 может быть уже локальным — у расширения есть полноценный слой загрузки и
 кэша: `DownloadHandler` (`download`, `pause`, `resume`, `cancel`, `remove`,
 `isChoiceDownloaded`), `DownloadConditionsMonitor.shared`
@@ -214,10 +255,11 @@ Gate), с `includeInShuffle: true`. Это разные клипы в ротац
 расширения не найдено, и это ожидаемо: расширение отдаёт массив `Video` в
 `setVideos`, а показывает их framework. Поэтому утверждать конкретный
 алгоритм (например «второй клип проявляется поверх первого за N мс») нельзя.
-Максимум, что подтверждается: два клипа существуют одновременно как элементы
-очереди, следующий файл доступен локально, источник — 240 fps, и смена
-происходит на границе содержимого. Совпадение этих условий и даёт
-наблюдаемую плавность, но точный compositing-механизм не установлен.
+Максимум, что подтверждается: есть очередь элементов и два возможных
+триггера смены, следующий файл может быть уже локальным, а источник
+объявлен как 240 fps. Что именно видно на экране в момент смены и как долго
+она длится — не установлено; поэтому и «наблюдаемая плавность» здесь —
+описание результата, а не найденного механизма.
 
 ## 6. Старт заставки и «стоп-кадр в фоне»
 
@@ -230,16 +272,18 @@ Gate), с `includeInShuffle: true`. Это разные клипы в ротац
 - `WallpaperCreationRequest.presentationMode`, `.activityState`,
   `.destination`, `.isPreview` и `ShuffleWallpaper.Environment` с теми же
   полями — единственный найденный канал, по которому расширение узнаёт о
-  смене режима. Других подписок (на `com.apple.screenIsLocked`, на питание
-  дисплея, на idle-таймер) в расширении нет.
+  смене режима. Подписок на `com.apple.screenIsLocked`, питание дисплея или
+  idle-таймер в импортах расширения нет (нет `NSNotificationCenter`,
+  `CGDisplay*`/`CGS*`, `IOPM*`, `Timer`, `DispatchSource`); это отсутствие
+  символов, а не доказательство невозможности.
 - `Info.plist` расширения объявляет только `EXExtensionPointIdentifier =
   com.apple.wallpaper`. Отдельной декларации «screensaver» в нём нет.
 - Каталог `/Library/Application Support/com.apple.idleassetsd/` и
   `TVIdleScreenStrings.bundle` в строках — это пути данных/локализации
   tvOS-наследия, а не код запуска заставки.
 
-**Что дал извлечённый агент.** Заставка — отдельная ветка `WallpaperCore`, а
-не тот же экземпляр, что на рабочем столе: `ScreenSaverWallpaper`
+**Что дал извлечённый агент.** Заставка — отдельный тип в `WallpaperCore`, а
+не тот же объект, что на рабочем столе: `ScreenSaverWallpaper`
 (`WallpaperCore/ScreenSaverWallpaper.swift`) с логами
 `ScreenSaverWallpaper: starting animation` и `… stopping animation`,
 `ScreenSaverWallpaperProvider(Discovery)`, `WallpaperScreenSaverWindow`
@@ -249,8 +293,8 @@ Gate), с `includeInShuffle: true`. Это разные клипы в ротац
 `Random.saver`). Политика одного выбора на два режима видна в
 `useAsDesktopWallpaperAndIdleWallpaper` и в отказе
 `Deny using system screen saver as both wallpaper and screen saver for '%s'`.
-То есть заставка — тот же провайдер обоев, показанный в другом окне с другим
-режимом презентации, и анимацию ей включают методы `ScreenSaverWallpaper`.
+То есть заставка пользуется тем же механизмом обоев, но через свой провайдер и
+своё окно, а анимацию ей включают методы `ScreenSaverWallpaper`.
 
 Чего по-прежнему нет: ни `loginwindow`, ни `WindowServer`, ни бинарника
 `WallpaperExtensionKit`. Хук `snapshot` при этом существует — в API
@@ -281,16 +325,20 @@ Gate), с `includeInShuffle: true`. Это разные клипы в ротац
 | Числа в переходе агента (длительность, кривая, какое свойство) | Дизассемблирование `SharedWallpaper`/`LayerMultiplexer`/`DesktopEffectsCalculationUpdater` в уже извлечённом `WallpaperAgent`: в строках только имена, без констант |
 | Какие XPC-вызовы и в каком порядке шлёт агент | Имена API уже есть (`acquire`/`update`/`invalidate`/`snapshot`/`provideSettingsViewModels`); нужна трасса XPC «агент ↔ расширение» |
 | Что приходит в `presentationMode`/`activityState` при блокировке и старте заставки | Логирование значений в точке входа `make(request:host:)` на живой системе |
-| Кто вызывает `snapshot` и что делает с `IOSurface` | Хук в API есть; нужна трасса вызовов агента и потребителя снимка (Mission Control, экспорт) |
+| Кто вызывает `snapshot` и что делает с `IOSurface`/`CGImage` | Хук в API есть; нужна трасса вызовов агента и потребителя снимка (Mission Control, экспорт) |
 | Откуда берётся «стоп-кадр» рабочего стола | Порядок вызовов в `WallpaperAgent` + наблюдение за поверхностями; из расширения это не видно |
 
 ## 8. Что из этого следует для сторонних реализаций
 
 Расширение — тонкий слой: манифест, выбор варианта, кэш, ротация. Если
 повторять механизм, то воспроизводимы именно эти части (список `Video` с
-`systemAppearance`/`orientation`/`gravity`, триггер `onContentEnd`,
-персистентный порядок, предзагрузка следующего файла, защита занятых файлов
-от удаления). Не воспроизводимы по этому срезу: композитинг, кривая
-перехода, момент заморозки и handoff в заставку — они принадлежат приватному
-фреймворку и оконному серверу. Любое утверждение о «точной формуле
-плавности» без дизассемблирования `WallpaperExtensionKit` будет гипотезой.
+`systemAppearance`/`orientation`/`gravity`, триггер смены
+`onContentEnd`/`afterDuration`, персистентный порядок, предзагрузка
+следующего файла, защита занятых файлов от удаления).
+
+Граница проходит не по «расширение / всё остальное», а по трём уровням:
+композитинг слоёв делает агент (`LayerMultiplexer`), переход внутри
+`VideoWallpaper` — фреймворк, а момент заморозки и handoff в заставку не
+установлены ни для одного из них. Поэтому любое утверждение о «точной
+формуле плавности» без дизассемблирования `WallpaperAgent` и
+`WallpaperExtensionKit` остаётся гипотезой.

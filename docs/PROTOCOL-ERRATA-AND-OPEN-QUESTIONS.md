@@ -541,32 +541,51 @@ FairPlay и композиции — признаки из прав, симво�
 Слой, в котором вообще может жить композитинг и переход, уточнён в R-20:
 в расширении его нет.
 
-### R-20 — Расширение Aerial не рендерит видео: граница «расширение / WallpaperExtensionKit» (уточняет R-18, D-07)
+### R-20 — Расширение Aerial не декодирует и не выводит видео: граница «расширение / WallpaperExtensionKit / агент» (уточняет R-18, D-07)
 
 Срез: macOS 27.2, `26B123`, `WallpaperAerialsExtension` `313.1.14.401`,
 extension point `com.apple.wallpaper`. Подробности и таблицы —
 [AERIAL-MACOS27-LIFECYCLE](AERIAL-MACOS27-LIFECYCLE-20261203.md).
 
-- В списке зависимостей бинарника расширения нет AVFoundation, VideoToolbox и
-  CoreMedia; в символах нет `AVPlayer*`, `AVSampleBufferDisplayLayer`,
-  `CAContext`, `CALayer`, `IOSurface`. Расширение не декодирует и не выводит
-  кадры. Swift-оверлеи SceneKit/SpriteKit/MetalKit/QuartzCore приходят
-  autolink'ом от импортированных модулей `Wallpaper*`, обращений к ним в коде
-  расширения не найдено.
+- В трёх срезах (`x86_64`, два `arm64e`) по 40 dylib-команд: 22
+  `LC_LOAD_DYLIB` и 18 `LC_LAZY_LOAD_DYLIB`. AVFoundation, VideoToolbox,
+  CoreMedia и их оверлеев нет ни в одной из двух групп; AppKit и SwiftUI —
+  тоже. В 228 импортируемых символах (на срез) нет `AVPlayer*`, `AVSampleBuffer*`,
+  `CMVideo*`, `CVPixelBuffer*`, `VTDecompression*`, `CALayer`, `CAContext`,
+  `IOSurface`, `NSView`/`NSWindow`, `NSNotificationCenter`/`addObserver`. То
+  есть код расширения не ссылается на декодирование, вывод или снимок
+  поверхности, а передаёт фреймворку список файлов.
+- Lazy-часть — только Swift-оверлеи (`QuartzCore`, `Metal`, `MetalKit`,
+  `SceneKit`, `SpriteKit`, `ModelIO`, `CoreImage`, `GLKit`, `Accelerate`,
+  `Spatial`, `simd`, `IOKit`, `OSLog`, `CoreAudio`, `ObjectiveC`,
+  `UniformTypeIdentifiers`, `CoreFoundation`, `_Builtin_float`). Поэтому
+  «в зависимостях есть `libswiftQuartzCore`» верно только для lazy-группы, и
+  о рендеринге это не говорит ничего: autolink добавляет оверлей по
+  упоминанию типа в сигнатурах, даже без вызовов.
 - Воспроизведение принадлежит `WallpaperExtensionKit`: `VideoWallpaper.request(_:host:shouldLoop:)`
   и `setVideos(_:)`, а также `Video.Configuration(videos:).encode()`. Расширение
   отдаёт список `Video`, а не кадры.
 - Ротация описана контрактом `ShuffleWallpaper.request(request:host:cyclerFactory:items:trigger:shuffler:shouldPersistAndRestoreOrder:loader:backgroundColor:make:)`:
   `ShuffleTrigger.onContentEnd` либо `.afterDuration(Duration)`,
   `RandomItemShuffler`, сохранение порядка, `ShuffleItemLoader.load(for:allowsNetworkAccess:)`.
-- Lifecycle приходит параметрами, а не опросом системы: `destination`,
-  `presentationMode`, `activityState` есть в `WallpaperCreationRequest` и в
-  `ShuffleWallpaper.Environment`. Подписок на блокировку экрана, питание
-  дисплея или idle-таймер в расширении нет.
-- Категория `dynamic-aerials` содержит ровно четыре варианта
-  (light/dark × landscape/portrait) с `combineVariants: true`; выбор идёт по
-  `systemAppearance` и `orientation`. Полей `solar`/`altitude`/`azimuth` в
-  манифесте 27.2 нет ни одного, хотя `Video.SolarPosition` в API существует.
+- Lifecycle приходит параметрами: `destination`, `presentationMode`,
+  `activityState` есть в `WallpaperCreationRequest` и в
+  `ShuffleWallpaper.Environment`. В импортах нет `NSNotificationCenter`,
+  `CGDisplay*`/`CGS*`, `IOPM*`, `NSWorkspace`, собственных `Timer` и
+  `DispatchSource`. Это отсутствие символов, а не доказательство: опрос мог бы
+  идти через сам фреймворк.
+- Категория `dynamic-aerials` содержит ровно четыре ассета
+  (light/dark × landscape/portrait) с `combineVariants: true`. У них
+  **единственные** оси варианта — `appearance` и `orientation`; ключа
+  `selectableVariantDimensions` в bundled-файле нет, `variant` и
+  `videoGravity` есть только у этих четырёх из 164.
+- Про `solar` точнее: в bundled-манифесте 27.2 полей `solar`/`altitude`/
+  `azimuth` нет (0 вхождений), **но формат их поддерживает** — в бинарнике есть
+  coding-keys `solar`, `altitude`, `azimuth`, `selectableVariantDimensions` и
+  тип `Video.SolarPosition`. Скачиваемый манифест не наблюдался.
+- Из этого **не** следует, что Aerial не выбирает сцену по времени суток:
+  `GG_A_SUNSET/DAY/EVENING/NIGHT` — четыре независимых ассета без связи в
+  манифесте; ручной или вычисляемый у них выбор — не установлено.
 
 **Что это меняет.** Утверждение R-18 «анимации перехода надо проверять на
 устройстве» остаётся верным, но причина теперь точная: реализации перехода в
@@ -578,11 +597,14 @@ crossfade, кривая перехода и стоп-кадр из этого н
 выводятся, хотя общая схема агента (две живые поверхности, мультиплексор
 слоёв, пауза пересчёта desktop effects) уже известна.
 `WallpaperDestination` (desktop/screenSaver) подтверждает, что оба режима —
-один механизм, но не порядок смены поверхностей.
+один механизм, но не порядок смены поверхностей. Строки агента описывают,
+**что** анимация при смене содержимого есть
+(`Updating shared wallpaper for content change using animation`), но не её
+длительность, кривую и то, кто её исполняет.
 
 ### R-21 — Какие поля wire-spec код не читает и почему трасса их не покажет (уточняет R-16…R-20 по границам)
 
-Срез: ветка `research/device-observations`, `0e7dd90`. Таблицы и приоритеты —
+Срез кода: ветка `research/device-observations`, `0e7dd90`. Таблицы и приоритеты —
 [AIRPLAY-FIELD-GAP](AIRPLAY-FIELD-GAP-20261203.md). Только чтение кода.
 
 - Initial SETUP: читаются `timingProtocol`, `timingPort`,
@@ -601,9 +623,9 @@ crossfade, кривая перехода и стоп-кадр из этого н
   `X-Apple-ProtocolVersion`, `Active-Remote`, `DACP-ID` не читаются;
   `X-Apple-HKP` проверяется только на наличие.
 - Трасса: заголовки из `HIDDEN` не пишутся совсем, тело — только длина и хеш,
-  неизвестные заголовки ограничены 16 записями. Поэтому отчёт не может
-  показать состав SETUP/SDP или наличие `X-Apple-Session-ID` — это ограничение
-  входных данных, а не отчёта.
+  неизвестные заголовки пишутся как `present` лишь пока в записи меньше 16
+  полей. Поэтому отчёт не может показать состав SETUP/SDP или наличие
+  `X-Apple-Session-ID` — это ограничение входных данных, а не отчёта.
 - Профиль: собственный `_airplay._tcp` объявляет `fex`, `pk`, `protovers`,
   `vv`, `fv`, `osvers`, `acl`, но discovery читает у других только `features`,
   `flags`, `srcvers`, `model`, `at` и идентификаторы. Свои расширенные
@@ -655,12 +677,14 @@ crossfade, кривая перехода и стоп-кадр из этого н
   saver as both wallpaper and screen saver for '%s'`.
 - Выбор сцены по солнцу/часу/теме существует как API фреймворка
   (`SolarTrigger`, `HourTrigger`, `AppearanceTrigger` с
-  `DesktopPictureDynamicStyle`), но к Aerial 27.2 не применим: в его
-  манифесте этих полей нет (R-20). Ротация Aerial — `onContentEnd` /
-  `afterDuration`; у `ShuffleFrequency` есть ещё `afterSleep` и `onWakeUp`.
+  `DesktopPictureDynamicStyle`). Применим ли он к Aerial — не установлено: в
+  bundled-манифесте этих полей нет (R-20), но скачиваемый не наблюдался.
+  У ротации триггер задаёт вызывающий (`onContentEnd` или `afterDuration`),
+  а у `ShuffleFrequency` есть ещё `afterSleep` и `onWakeUp`.
 - Экспорт для окна входа: `ExportedWallpaperController` →
   `wallpaperexportd` → `/var/db/Wallpapers` + Preboot
-  (`ExportUpdatePrebootTask`); снимок передаётся как `IOSurface`.
+  (`ExportUpdatePrebootTask`); `EncodedExportedWallpaper` принимает
+  `surface: IOSurfaceRef` и `metadata:` (в API снимка есть и `CGImage`-форма).
 
 **Границы.** Дизассемблирование не выполнялось, поэтому длительность, кривая
 и то, какое именно свойство анимируется, не установлены; неизвестно также,
