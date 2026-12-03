@@ -538,6 +538,77 @@ entries». При этом `docs/REFERENCES.md` и `docs/ARCHITECTURE.md` уже
 строкам. Enum shuffle, названия cache buckets и категории policy-отказов —
 признаки из строк бинарника, не runtime-наблюдения. Адрес и override — статические строки, сеть не снималась;
 FairPlay и композиции — признаки из прав, символов и журналов, без прогона.
+Слой, в котором вообще может жить композитинг и переход, уточнён в R-20:
+в расширении его нет.
+
+### R-20 — Расширение Aerial не рендерит видео: граница «расширение / WallpaperExtensionKit» (уточняет R-18, D-07)
+
+Срез: macOS 27.2, `26B123`, `WallpaperAerialsExtension` `313.1.14.401`,
+extension point `com.apple.wallpaper`. Подробности и таблицы —
+[AERIAL-MACOS27-LIFECYCLE](AERIAL-MACOS27-LIFECYCLE-20261203.md).
+
+- В списке зависимостей бинарника расширения нет AVFoundation, VideoToolbox и
+  CoreMedia; в символах нет `AVPlayer*`, `AVSampleBufferDisplayLayer`,
+  `CAContext`, `CALayer`, `IOSurface`. Расширение не декодирует и не выводит
+  кадры. Swift-оверлеи SceneKit/SpriteKit/MetalKit/QuartzCore приходят
+  autolink'ом от импортированных модулей `Wallpaper*`, обращений к ним в коде
+  расширения не найдено.
+- Воспроизведение принадлежит `WallpaperExtensionKit`: `VideoWallpaper.request(_:host:shouldLoop:)`
+  и `setVideos(_:)`, а также `Video.Configuration(videos:).encode()`. Расширение
+  отдаёт список `Video`, а не кадры.
+- Ротация описана контрактом `ShuffleWallpaper.request(request:host:cyclerFactory:items:trigger:shuffler:shouldPersistAndRestoreOrder:loader:backgroundColor:make:)`:
+  `ShuffleTrigger.onContentEnd` либо `.afterDuration(Duration)`,
+  `RandomItemShuffler`, сохранение порядка, `ShuffleItemLoader.load(for:allowsNetworkAccess:)`.
+- Lifecycle приходит параметрами, а не опросом системы: `destination`,
+  `presentationMode`, `activityState` есть в `WallpaperCreationRequest` и в
+  `ShuffleWallpaper.Environment`. Подписок на блокировку экрана, питание
+  дисплея или idle-таймер в расширении нет.
+- Категория `dynamic-aerials` содержит ровно четыре варианта
+  (light/dark × landscape/portrait) с `combineVariants: true`; выбор идёт по
+  `systemAppearance` и `orientation`. Полей `solar`/`altitude`/`azimuth` в
+  манифесте 27.2 нет ни одного, хотя `Video.SolarPosition` в API существует.
+
+**Что это меняет.** Утверждение R-18 «анимации перехода надо проверять на
+устройстве» остаётся верным, но причина теперь точная: реализации перехода в
+расширении нет вообще. Слой, в котором живёт композитинг, — приватный
+`WallpaperExtensionKit`, и в извлечённом срезе его нет вместе с
+`WallpaperAgent` (`/System/Library/CoreServices/WallpaperAgent.app`, Mach
+`com.apple.wallpaper`). Поэтому crossfade, кривая перехода, стоп-кадр и handoff
+в заставку из этого набора не выводятся; ни одна строка среза их не описывает.
+`WallpaperDestination` (desktop/screenSaver) подтверждает, что оба режима —
+один механизм, но не порядок смены поверхностей.
+
+### R-21 — Какие поля wire-spec код не читает и почему трасса их не покажет (уточняет R-16…R-20 по границам)
+
+Срез: ветка `research/device-observations`, `0e7dd90`. Таблицы и приоритеты —
+[AIRPLAY-FIELD-GAP](AIRPLAY-FIELD-GAP-20261203.md). Только чтение кода.
+
+- Initial SETUP: читаются `timingProtocol`, `timingPort`,
+  `isRemoteControlOnly`, `ekey`/`eiv` (только под `mirroring`), `groupUUID`,
+  `timingPeerInfo`, `streams`. Не читаются `sessionUUID`,
+  `isScreenMirroringSession`, `isGroupLeader`,
+  `groupContainsGroupLeader`, `isMultiSelectAirPlay`, `timingPeerList`,
+  `deviceID`/`macAddress`/`name`/`model`,
+  `sourceVersion`/`osName`/`osVersion`/`osBuildVersion`.
+- Дескрипторы: `ct`, `ss`, `sr`, `spf`, `ch`, `shk`, `type`; для видео —
+  `streamConnectionID`. Не читаются `audioFormat` (отдельное от `ct`
+  пространство), входящие `latencyMax`/`latencyMin`, `usingScreen`.
+- Конверт: `CSeq` копируется в ответ, но не проверяется на монотонность и
+  повторы; `Session` не читается вовсе, состояние живёт в TCP-соединении,
+  поэтому повторный `SETUP` без `ANNOUNCE` даёт 400. `User-Agent`,
+  `X-Apple-ProtocolVersion`, `Active-Remote`, `DACP-ID` не читаются;
+  `X-Apple-HKP` проверяется только на наличие.
+- Трасса: заголовки из `HIDDEN` не пишутся совсем, тело — только длина и хеш,
+  неизвестные заголовки ограничены 16 записями. Поэтому отчёт не может
+  показать состав SETUP/SDP или наличие `X-Apple-Session-ID` — это ограничение
+  входных данных, а не отчёта.
+- Профиль: собственный `_airplay._tcp` объявляет `fex`, `pk`, `protovers`,
+  `vv`, `fv`, `osvers`, `acl`, но discovery читает у других только `features`,
+  `flags`, `srcvers`, `model`, `at` и идентификаторы. Свои расширенные
+  возможности мы объявляем, чужие — не разбираем.
+
+**Статус:** проверка кода, не поведения. Ни один пункт не подтверждает, что
+реальный отправитель пришлёт эти поля или отреагирует на их отсутствие.
 
 ## Неизвестные данные по направлениям
 
@@ -551,7 +622,7 @@ FairPlay и композиции — признаки из прав, симво�
 | U-06 | Companion | Объявление `_companion-link._tcp`, OPACK, состояние pair-verify, ограничения пульта и взаимодействие с MRP. | Независимые векторы и устройства; имя сервиса само не раскрывает формат. |
 | U-07 | AirDrop | Обнаружение, согласие, каналы, аутентификация и передача файлов. | Отдельный профиль и сценарии отправки/приёма; не считать AirDrop частью AirPlay. См. R-13. |
 | U-08 | Clipboard/Handoff | Транспорт канала `useractivityd` (Rapport, BLE плюс Wi-Fi, IDS), кодировка сообщений announce/deny/fault, формат sharing-токена и сроки. | Снять XPC между `pasted` и `useractivityd`, затем сетевой обмен; проверить Bluetooth и Wi-Fi по отдельности. См. R-14, R-19, R-15. |
-| U-09 | Aerial | Сетевой обмен каталога, внутренние типы `remoteURLs`/`pointsOfInterest`, единицы POI, длительности сцен, переходы, выбор между вариантами и совместимость с защищённым медиа. Схема каталога macOS и Core Data-граф tvOS разобраны. | Получить runtime downloaded manifest и сопоставить с bundled fallback, изучить secure-unarchive values из базы, снять длительности и переходы, подтвердить или снять признак FairPlay. См. R-16, R-17, R-18; не утверждать DRM по одному имени службы. |
+| U-09 | Aerial | Сетевой обмен каталога, внутренние типы `remoteURLs`/`pointsOfInterest`, единицы POI, длительности сцен, переходы, выбор между вариантами и совместимость с защищённым медиа. Схема каталога macOS и Core Data-граф tvOS разобраны; граница «расширение / WallpaperExtensionKit» установлена. | Получить runtime downloaded manifest и сопоставить с bundled fallback, изучить secure-unarchive values из базы, снять длительности и переходы, подтвердить или снять признак FairPlay. См. R-16, R-17, R-18, R-20; не утверждать DRM по одному имени службы. |
 | U-10 | Windows | Раздельные устройства аудио/видео, таймстемпы, выбор сетевого интерфейса, переносимость библиотек и длительные сессии. | Тестовая матрица ОС/сети/кодеков, деградация сети и несколько устройств. |
 
 ## Минимальный формат новой записи
