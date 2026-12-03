@@ -548,20 +548,21 @@ extension point `com.apple.wallpaper`. Подробности и таблицы 
 [AERIAL-MACOS27-LIFECYCLE](AERIAL-MACOS27-LIFECYCLE-20261203.md).
 
 - В трёх срезах (`x86_64`, два `arm64e`) по 40 dylib-команд: 22
-  `LC_LOAD_DYLIB` и 18 `LC_LAZY_LOAD_DYLIB`. AVFoundation, VideoToolbox,
+  `LC_LOAD_DYLIB` и 18 `LC_LOAD_WEAK_DYLIB` (`LC_LAZY_LOAD_DYLIB` нет ни
+  одной — проверено разбором load commands). AVFoundation, VideoToolbox,
   CoreMedia и их оверлеев нет ни в одной из двух групп; AppKit и SwiftUI —
   тоже. В 228 импортируемых символах (на срез) нет `AVPlayer*`, `AVSampleBuffer*`,
   `CMVideo*`, `CVPixelBuffer*`, `VTDecompression*`, `CALayer`, `CAContext`,
   `IOSurface`, `NSView`/`NSWindow`, `NSNotificationCenter`/`addObserver`. То
   есть код расширения не ссылается на декодирование, вывод или снимок
   поверхности, а передаёт фреймворку список файлов.
-- Lazy-часть — только Swift-оверлеи (`QuartzCore`, `Metal`, `MetalKit`,
+- Слабая часть — только Swift-оверлеи (`QuartzCore`, `Metal`, `MetalKit`,
   `SceneKit`, `SpriteKit`, `ModelIO`, `CoreImage`, `GLKit`, `Accelerate`,
   `Spatial`, `simd`, `IOKit`, `OSLog`, `CoreAudio`, `ObjectiveC`,
   `UniformTypeIdentifiers`, `CoreFoundation`, `_Builtin_float`). Поэтому
-  «в зависимостях есть `libswiftQuartzCore`» верно только для lazy-группы, и
-  о рендеринге это не говорит ничего: autolink добавляет оверлей по
-  упоминанию типа в сигнатурах, даже без вызовов.
+  «в зависимостях есть `libswiftQuartzCore`» верно только для слабо
+  слинкованной группы, и о рендеринге это не говорит ничего: autolink
+  добавляет оверлей по упоминанию типа в сигнатурах, даже без вызовов.
 - Воспроизведение принадлежит `WallpaperExtensionKit`: `VideoWallpaper.request(_:host:shouldLoop:)`
   и `setVideos(_:)`, а также `Video.Configuration(videos:).encode()`. Расширение
   отдаёт список `Video`, а не кадры.
@@ -594,8 +595,8 @@ extension point `com.apple.wallpaper`. Подробности и таблицы 
 отсутствует (он в dyld shared cache, а каталога кэша в образе нет).
 `WallpaperAgent` при этом извлечён и разобран отдельно — см. R-22. Поэтому
 crossfade, кривая перехода и стоп-кадр из этого набора по-прежнему не
-выводятся, хотя общая схема агента (две живые поверхности, мультиплексор
-слоёв, пауза пересчёта desktop effects) уже известна.
+выводятся, хотя общая схема агента (два живых экземпляра обоев,
+мультиплексор слоёв, пауза пересчёта desktop effects) уже известна.
 `WallpaperDestination` (desktop/screenSaver) подтверждает, что оба режима —
 один механизм, но не порядок смены поверхностей. Строки агента описывают,
 **что** анимация при смене содержимого есть
@@ -644,63 +645,40 @@ crossfade, кривая перехода и стоп-кадр из этого н
 реальный отправитель их не присылал, и что он делает при расхождении
 объявленного назначения с типами потоков — неизвестно.
 
-### R-22 — WallpaperAgent: режимы презентации, две поверхности и пауза desktop effects (уточняет R-20)
+### R-22 — WallpaperAgent извлечён: режимы и границы цикла (уточняет R-20)
 
-Срез: macOS 27.2, `26B123`. Из того же расшифрованного APFS-тома извлечены
-`/System/Library/CoreServices/WallpaperAgent.app/Contents/MacOS/WallpaperAgent`
-(5 222 224 байта), `Wallpaper.appex` (панель Settings,
-`com.apple.Wallpaper-Settings.extension`) и `/usr/libexec/wallpaperexportd`.
-Манифест с SHA-256, строки и импортируемые символы — в репозитории артефактов
+Срез: macOS 27.2, `26B123`. Из расшифрованного APFS-тома извлечены
+`WallpaperAgent` (5 222 224 байта, `CFBundleVersion 313.1.14.401`),
+`Wallpaper.appex` и `wallpaperexportd`; строки, импорты и полный разбор —
 `devices/apple/macos/27.2-26B123` (`extracted-wallpaper/`, `strings/`,
-`symbols/`); разбор — `WALLPAPER-LIFECYCLE.md` там же. Ниже — только то, что
-читается из классов, импортов и логов агента; исполнение не снималось.
+`symbols/`, `WALLPAPER-LIFECYCLE.md`). Бинарников `WallpaperExtensionKit`,
+`Wallpaper`, `WallpaperTypes` и `WallpaperFoundation` на системном томе нет —
+лежит только `Info.plist`, поэтому реализация `VideoWallpaper` недоступна.
 
-- Режимы презентации в логах: `default`, `locked`, `idle`.
-  `GlobalPresentationModeResolver` выводит их из утверждений дисплеев
-  (`displayAssertionsToPresentationModes`), `PresentationModeObserver`
-  рассылает изменения. Энергетика — `PowerManagement`,
-  `SystemSleepController`, `IOPMConnection*`, `wallpaperHostDidWake`.
-- Обновление идёт диффом: `needsWallpaperUpdate: Presentation Mode |
-  Activity State | System Appearance | Display Descriptor | Debug
-  Backgrounds: '%s' -> '%s'`; смена только свойств — отдельная ветка
-  `Updating shared wallpaper for properties only change`.
-- Смена содержимого анимируется: `Updating shared wallpaper for content
-  change using animation for display %s`. Старый экземпляр живёт до таймера:
-  `SharedWallpaper`, `SharedWallpaperLifeCycleState`,
-  `SharedWallpaperRemovalScheduler`, `shared-wallpaper-removal`,
-  `Marking shared wallpaper … as inactive. Will be purged in next
-  resolution.`, отмена и `reactivate`.
-- Композитинг — у агента: `LayerMultiplexer`, `LayerObserver(s)`,
-  `updateLayers(displayAssertions:debugOverlays:)`; расширение отдаёт только
-  `WallpaperProxy.layer: CALayer` и `snapshot() -> WallpaperSnapshot(surface:)`.
-- Пересчёт эффектов рабочего стола на время анимации выключается:
-  `DesktopEffectsCalculationUpdater` → приватный
-  `_SLSTransactionSetDesktopEffectsCalculationIsEnabled` (entitlement
-  `com.apple.private.skylight.desktop-effects`), строки `Disabling desktop
-  effects calculations (locked|idle presentation mode)` и отложенное
-  включение `Scheduling timer to defer enabling desktop effects calculations
-  until animations complete.`
-- Заставка — отдельная ветка `WallpaperCore`: `ScreenSaverWallpaper` с
-  `starting animation`/`stopping animation`, `WallpaperScreenSaverWindow`
-  поверх легаси `ScreenSaverWindow`, `ScreenSaverModules`/`ScreenSaverView`,
-  `useAsDesktopWallpaperAndIdleWallpaper`, отказ `Deny using system screen
-  saver as both wallpaper and screen saver for '%s'`.
-- Выбор сцены по солнцу/часу/теме существует как API фреймворка
-  (`SolarTrigger`, `HourTrigger`, `AppearanceTrigger` с
-  `DesktopPictureDynamicStyle`). Применим ли он к Aerial — не установлено: в
-  bundled-манифесте этих полей нет (R-20), но скачиваемый не наблюдался.
-  У ротации триггер задаёт вызывающий (`onContentEnd` или `afterDuration`),
-  а у `ShuffleFrequency` есть ещё `afterSleep` и `onWakeUp`.
-- Экспорт для окна входа: `ExportedWallpaperController` →
-  `wallpaperexportd` → `/var/db/Wallpapers` + Preboot
-  (`ExportUpdatePrebootTask`); `EncodedExportedWallpaper` принимает
-  `surface: IOSurfaceRef` и `metadata:` (в API снимка есть и `CGImage`-форма).
+По классам и строкам агента (без исполнения) lifecycle такой: режимы
+`default`/`locked`/`idle` разрешает он (`GlobalPresentationModeResolver`,
+`PresentationModeObserver`), обновление идёт diff'ом полей
+(`needsWallpaperUpdate: …`), смена содержимого не снимает старый экземпляр
+сразу (`SharedWallpaper`, `SharedWallpaperRemovalScheduler`), слой расширения
+он подставляет себе (`LayerMultiplexer`), а пересчёт desktop effects на время
+анимации выключает и возвращает по таймеру
+(`_SLSTransactionSetDesktopEffectsCalculationIsEnabled`). Заставка — отдельная
+ветка (`ScreenSaverWallpaper`, `WallpaperScreenSaverWindow`), экспорт для окна
+входа — `ExportedWallpaperController` → `wallpaperexportd`. Детали и строки —
+в `WALLPAPER-LIFECYCLE.md`; в AERIAL-документе оставлено только то, что нужно
+для границы «расширение / агент».
 
-**Границы.** Дизассемблирование не выполнялось, поэтому длительность, кривая
-и то, какое именно свойство анимируется, не установлены; неизвестно также,
-делает ли crossfade агент или `VideoWallpaper`. Отсутствие строк про
-«заморозку стола перед заставкой» не отрицает её — в агенте есть только
-`starting animation`.
+**Что меняется.** Снято утверждение R-20, что `WallpaperAgent` в срезе
+отсутствует. Уточнение про `snapshot`: хук (`WallpaperProxy.snapshot`,
+`snapshotAllSpaces`) был и раньше, отсутствовала реализация фреймворка.
+Главное не меняется: декодирование и переход между клипами Aerial — вне
+расширения.
+
+**Границы.** Длительность, кривая и субъект анимации не установлены
+(дизассемблирование не выполнялось); «две поверхности» не наблюдались — в
+строках только два живых объекта; реакция расширения на `presentationMode =
+locked` не проверялась; отсутствие строк про заморозку стола перед заставкой
+её не отрицает. Открытые вопросы — `WALLPAPER-LIFECYCLE.md` §9.
 
 ## Неизвестные данные по направлениям
 

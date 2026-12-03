@@ -12,19 +12,21 @@
 
 **Главный вывод, на котором держится всё остальное:** расширение Aerial не
 декодирует и не показывает видео. Оно выбирает файлы, следит за их наличием в
-кэше и отдаёт список в приватный `WallpaperExtensionKit`, который и владеет
-воспроизведением и сменой клипов. Часть того, что делает смену плавной, лежит
-не там, а в хосте: агент не снимает старый экземпляр обоев сразу (старый и
-новый живут одновременно), коммутирует слои и откладывает включение
-desktop effects до конца анимации (§3.1). Не лежит в срезе
-другое — сам `WallpaperExtensionKit`: кривая и длительность перехода между
-двумя клипами из этих артефактов не выводятся.
+кэше и отдаёт список в приватный `WallpaperExtensionKit`, который, судя по
+контракту, и владеет воспроизведением и сменой клипов. Часть того, что делает
+смену плавной, лежит не там, а в хосте: агент не снимает старый экземпляр
+сразу (на время перехода в нём живут два объекта `SharedWallpaper`),
+подставляет слой расширения через `LayerMultiplexer` и откладывает включение
+desktop effects до конца анимации (§3.1). Самого `WallpaperExtensionKit` в
+срезе нет, поэтому кривая и длительность перехода между двумя клипами из этих
+артефактов не выводятся.
 
 ## 1. Что расширение линкует, а что нет
 
 Бинарник универсальный (три среза: `x86_64` и два `arm64e`); наборы
-зависимостей в них одинаковы. dylib-команд 40: 22 `LC_LOAD_DYLIB` (eager) и
-18 `LC_LAZY_LOAD_DYLIB`.
+зависимостей в них одинаковы. dylib-команд 40: 22 `LC_LOAD_DYLIB` и 18
+`LC_LOAD_WEAK_DYLIB`; `LC_LAZY_LOAD_DYLIB` нет ни одной (проверено разбором
+load commands, не по именам библиотек).
 
 Eager-часть (22): `WallpaperExtensionKit`, `WallpaperFoundation`, `Wallpaper`,
 `WallpaperTypes`, `WallpaperAnalytics`, `Foundation`, `CoreFoundation`,
@@ -32,24 +34,25 @@ Eager-часть (22): `WallpaperExtensionKit`, `WallpaperFoundation`, `Wallpape
 `CoreUtils`, `libarchive`, `libobjc`, `libSystem` и шесть рантаймов Swift —
 `libswiftCore`, `Dispatch`, `Synchronization`, `XPC`, `_Concurrency`, `os`.
 
-Lazy-часть (18) — только Swift-оверлеи: `QuartzCore`, `Metal`, `MetalKit`,
+Weak-часть (18) — только Swift-оверлеи: `QuartzCore`, `Metal`, `MetalKit`,
 `SceneKit`, `SpriteKit`, `ModelIO`, `CoreImage`, `GLKit`, `Accelerate`,
 `Spatial`, `simd`, `IOKit`, `OSLog`, `CoreAudio`, `ObjectiveC`,
 `UniformTypeIdentifiers`, `CoreFoundation`, `_Builtin_float`.
 
 Что из этого действительно следует: `AVFoundation`, `VideoToolbox`,
 `CoreMedia` и их оверлеев нет ни в одной из двух групп; `AppKit` и `SwiftUI` —
-тоже. Lazy-оверлей загружается только при реальном обращении, а среди 228
-импортируемых символов (по каждому срезу) нет ни `CALayer`, ни `CAContext`, ни `IOSurface`, ни
+тоже. Слабо слинкованный оверлей подгружается только при реальном обращении,
+а среди 228 импортируемых символов (по каждому срезу) нет ни `CALayer`, ни
+`CAContext`, ни `IOSurface`, ни
 `AVPlayer*`/`CMVideo*`/`CVPixelBuffer*`/`VTDecompression*`, ни
 `NSView`/`NSWindow`, ни `NSNotificationCenter`/`addObserver`. То есть
 графические оверлеи объявлены, но кода, который бы ими пользовался, в
 расширении не видно: оно передаёт фреймворку список файлов, а не кадры.
 
 Поэтому утверждение «в зависимостях есть `libswiftQuartzCore` и родня»
-верно и неверно одновременно: они есть как `LC_LAZY_LOAD_DYLIB` и их нет как
-`LC_LOAD_DYLIB`. Само наличие такой команды о рендеринге не говорит ничего —
-Swift-компилятор добавляет оверлей в lazy-список по autolink, если тип из
+верно только наполовину: они есть как `LC_LOAD_WEAK_DYLIB` и их нет как
+`LC_LOAD_DYLIB`. Сама такая команда о рендеринге не говорит ничего —
+Swift-компилятор добавляет оверлей слабой ссылкой по autolink, если тип из
 модуля упомянут в сигнатурах, даже когда вызовов нет. Так же и символы
 `__swift_FORCE_LOAD_$_swift{QuartzCore,Metal,MetalKit,SceneKit,SpriteKit}`
 ничего не доказывают ни в одну, ни в другую сторону.
@@ -101,67 +104,55 @@ Swift-компилятор добавляет оверлей в lazy-списо�
 Агент стартует как `Aqua`-сессионный (`LimitLoadToSessionType = Aqua`), с
 `KeepAlive.AfterInitialDemand` и `POSIXSpawnType = App`. То есть обои живут в
 отдельном процессе пользовательской сессии, а не в приложении и не в
-WindowServer-расширении; расширение — XPC-гость этого агента.
+WindowServer-расширении; что расширение исполняется как XPC-гость именно
+этого агента — вывод из extension point и роли агента, запуск не наблюдался.
 
-**Обновление 3 декабря 2026.** Сам агент с тех пор извлечён из того же
-расшифрованного APFS-тома вместе с `wallpaperexportd` и разобран: см.
-`WALLPAPER-LIFECYCLE.md` и `extracted-wallpaper/` в репозитории артефактов
-`devices/apple/macos/27.2-26B123`. Бинарников `WallpaperExtensionKit`,
-`Wallpaper` и `WallpaperTypes` по-прежнему нет: они лежат в dyld shared
-cache, а каталогов `/System/Library/dyld` и
-`/System/Library/Caches/com.apple.dyld` на системном томе этого образа не
-существует. Поэтому известны имена API, которые агент вызывает
-(`acquire(request:host:)`, `update(request:)`, `invalidate()`,
-`snapshot() -> WallpaperSnapshot(surface:)`, `layer: CALayer`), но не их
-реализация и не порядок вызовов.
+**Обновление 3 декабря 2026.** Сам агент, панель Settings и
+`wallpaperexportd` извлечены из того же расшифрованного APFS-тома и разобраны в
+репозитории артефактов: `devices/apple/macos/27.2-26B123/WALLPAPER-LIFECYCLE.md`,
+каталог `extracted-wallpaper/`, строки `strings/mac-wallpaper-*.txt`, манифест с
+SHA-256. Бинарников `WallpaperExtensionKit`, `Wallpaper`, `WallpaperTypes` и
+`WallpaperFoundation` в образе нет: в их framework-каталогах лежит только
+`Info.plist` (`313.1.14.401`), а реализация, судя по расположению системных
+фреймворков, — в dyld shared cache, которого в этом образе тоже нет. Поэтому
+известны имена API, которые агент вызывает (`acquire(request:host:)`,
+`update(request:)`, `invalidate()`, `snapshot() -> WallpaperSnapshot(surface:)`,
+`layer: CALayer`), но не их реализация и не порядок вызовов.
 
-### 3.1 Что установлено по агенту
+### 3.1 Что из агента нужно для этой границы
 
-Всё ниже — классы, импортируемые символы и строки логов `WallpaperAgent`
-(версия `313.1.14.401`); исполнение не снималось.
+Подробный разбор — `WALLPAPER-LIFECYCLE.md` §4–8; здесь только то, без чего не
+читается граница «расширение / агент». Всё — классы и строки логов
+`WallpaperAgent` (`313.1.14.401`), исполнение не снималось.
 
-- Режимы презентации, названные в логах: `default`, `locked`, `idle`.
-  Разрешает их `GlobalPresentationModeResolver` по утверждениям дисплеев
-  (`displayAssertionsToPresentationModes`), рассылает
-  `PresentationModeObserver`.
-- Обновление — diff по полям, а не пересоздание: строки
-  `needsWallpaperUpdate: Presentation Mode | Activity State | System
-  Appearance | Display Descriptor | Debug Backgrounds: '%s' -> '%s'`,
-  плюс отдельная ветка `Updating shared wallpaper for properties only
-  change`.
-- Смена содержимого анимируется отдельно от смены свойств:
-  `Updating shared wallpaper for content change using animation for display
-  %s`. Старый экземпляр не снимается сразу: `SharedWallpaper` +
-  `SharedWallpaperLifeCycleState` + `SharedWallpaperRemovalScheduler`,
-  `Marking shared wallpaper … as inactive. Will be purged in next
-  resolution.`, отмена и `reactivate` при новом обновлении.
-- Композитинг — на стороне агента: `LayerMultiplexer`, `LayerObserver(s)`,
-  `updateLayers(displayAssertions:debugOverlays:)`, а расширение отдаёт
-  только `layer: CALayer`.
-- Пересчёт эффектов рабочего стола выключается в режимах `locked`/`idle` и,
-  судя по строкам, остаётся выключенным до конца анимаций:
-  `DesktopEffectsCalculationUpdater` вызывает приватный
+- Режимы `default`, `locked`, `idle` разрешает агент
+  (`GlobalPresentationModeResolver`, `displayAssertionsToPresentationModes`) и
+  рассылает через `PresentationModeObserver`; расширение получает их
+  параметрами запроса, а не спрашивает систему.
+- Обновление — diff по полям: `needsWallpaperUpdate: …` и
+  `Updating shared wallpaper for properties only change`.
+- Смена содержимого не снимает старое сразу: `SharedWallpaper` +
+  `SharedWallpaperRemovalScheduler` + `Marking shared wallpaper … as inactive.
+  Will be purged in next resolution.` На время перехода в агенте живут два
+  объекта обоев; что это две поверхности, из строк не следует.
+- Слой расширения агент подставляет себе через `LayerMultiplexer` /
+  `LayerObserver(s)` / `updateLayers(displayAssertions:debugOverlays:)`.
+  Сосуществование старого и нового слоёв — вывод по именам классов, не
+  наблюдение.
+- Пересчёт desktop effects на время анимации выключается и включается по
+  таймеру: `DesktopEffectsCalculationUpdater` →
   `_SLSTransactionSetDesktopEffectsCalculationIsEnabled` (entitlement
-  `com.apple.private.skylight.desktop-effects`), состояние видно в строках
-  `Disabling desktop effects calculations (locked|idle presentation mode)` /
-  `Enabling … (default presentation mode)`, возврат отложен:
+  `com.apple.private.skylight.desktop-effects`),
   `Scheduling timer to defer enabling desktop effects calculations until
   animations complete.`
-- Снимок существует в двух формах: `WallpaperSnapshot(surface: IOSurfaceRef)`
-  и `WallpaperSnapshot(image: CGImageRef)`; в протоколе агента —
-  `snapshotAllSpaces(sender:)` и `AnnotatedSnapshot(space:display:snapshot:)`,
-  в экспорте — `EncodedExportedWallpaper(surface:metadata:)`. Какая форма в
-  каком сценарии используется, по символам не различить.
-- Экспорт для окна входа — отдельный демон: `ExportedWallpaperController` →
-  `wallpaperexportd` → `/var/db/Wallpapers` + Preboot
-  (`ExportUpdatePrebootTask`).
+- Заставка — отдельная ветка агента (`ScreenSaverWallpaper`,
+  `WallpaperScreenSaverWindow`), а не тот же объект, что на рабочем столе.
 
-Чего это не даёт: конкретной длительности и кривой перехода, и того, делает
-ли crossfade агент или фреймворк. `CABasicAnimation`,
-`animationWithKeyPath:`, `setDuration:`, `animationDuration` и
-`LegacyDesktopPictureConfiguration(changeDuration:…)` показывают, что
-Core Animation у агента используется, но какое свойство анимируется в каждом
-случае, из строк не следует.
+Чего это не даёт: длительности и кривой перехода, того, делает ли crossfade
+агент или фреймворк и идёт ли он между слоями или между поверхностями.
+`CABasicAnimation`, `animationWithKeyPath:`, `setDuration:` и
+`LegacyDesktopPictureConfiguration(changeDuration:…)` показывают только, что
+Core Animation у агента используется.
 
 ## 4. Dynamic desktop: что реально в манифесте
 
@@ -250,16 +241,13 @@ Core Animation у агента используется, но какое сво�
 `Re-downloading ... in-use video(s) whose URL changed`, которая означает, что
 занятые сейчас файлы не удаляются и не подменяются вслепую.
 
-**Чего в этом срезе нет:** реализации самого перехода. Ни `crossfade`, ни
-`dissolve`, ни `CAMediaTimingFunction`, ни работы с двумя слоями в бинарнике
-расширения не найдено, и это ожидаемо: расширение отдаёт массив `Video` в
-`setVideos`, а показывает их framework. Поэтому утверждать конкретный
-алгоритм (например «второй клип проявляется поверх первого за N мс») нельзя.
-Максимум, что подтверждается: есть очередь элементов и два возможных
-триггера смены, следующий файл может быть уже локальным, а источник
-объявлен как 240 fps. Что именно видно на экране в момент смены и как долго
-она длится — не установлено; поэтому и «наблюдаемая плавность» здесь —
-описание результата, а не найденного механизма.
+**Чего в этом срезе нет:** реализации перехода — ни `crossfade`, ни
+`dissolve`, ни `CAMediaTimingFunction` в бинарнике расширения нет. Поэтому
+алгоритм вида «второй клип проявляется поверх первого за N мс» не выводится;
+подтверждаются только очередь, два триггера, локальность следующего файла и
+240 fps источника. Как долго длится смена и что видно на экране — не
+установлено: «плавность» здесь описание результата, а не найденного
+механизма.
 
 ## 6. Старт заставки и «стоп-кадр в фоне»
 
@@ -282,37 +270,34 @@ Core Animation у агента используется, но какое сво�
   `TVIdleScreenStrings.bundle` в строках — это пути данных/локализации
   tvOS-наследия, а не код запуска заставки.
 
-**Что дал извлечённый агент.** Заставка — отдельный тип в `WallpaperCore`, а
-не тот же объект, что на рабочем столе: `ScreenSaverWallpaper`
-(`WallpaperCore/ScreenSaverWallpaper.swift`) с логами
-`ScreenSaverWallpaper: starting animation` и `… stopping animation`,
-`ScreenSaverWallpaperProvider(Discovery)`, `WallpaperScreenSaverWindow`
-(поверх унаследованного `ScreenSaverWindow` из `ScreenSaver.framework`),
-плюс хостинг легаси-модулей (`ScreenSaverModules`, `ScreenSaverView`,
-`loadModule:frame:isPreview:`, `/System/Library/Screen Savers/`,
-`Random.saver`). Политика одного выбора на два режима видна в
-`useAsDesktopWallpaperAndIdleWallpaper` и в отказе
-`Deny using system screen saver as both wallpaper and screen saver for '%s'`.
-То есть заставка пользуется тем же механизмом обоев, но через свой провайдер и
-своё окно, а анимацию ей включают методы `ScreenSaverWallpaper`.
+**Что дал извлечённый агент.** Заставка в нём — отдельная ветка: тип
+`ScreenSaverWallpaper` (`WallpaperCore/ScreenSaverWallpaper.swift`) с логами
+`starting animation`/`stopping animation`, провайдер
+`ScreenSaverWallpaperProvider(Discovery)`, окно `WallpaperScreenSaverWindow`
+поверх легаси `ScreenSaverWindow` (`ScreenSaver.framework`) и хостинг старых
+`.saver` (`ScreenSaverModules`, `loadModule:frame:isPreview:`,
+`/System/Library/Screen Savers/`). Общий выбор на два режима виден в
+`useAsDesktopWallpaperAndIdleWallpaper` и в отказе `Deny using system screen
+saver as both wallpaper and screen saver for '%s'`. Что это тот же движок
+обоев в другом окне — вывод из типа провайдера и общего `WallpaperContentSettings`,
+а не из наблюдения; подробно — `WALLPAPER-LIFECYCLE.md` §6.
 
-Чего по-прежнему нет: ни `loginwindow`, ни `WindowServer`, ни бинарника
-`WallpaperExtensionKit`. Хук `snapshot` при этом существует — в API
-`WallpaperProxy` и в протоколе агента (`snapshotAllSpaces`), отсутствовал не
-он, а реализация. Строк, описывающих «остановить анимацию рабочего стола →
+Чего по-прежнему нет: ни `loginwindow`, ни `WindowServer`, ни реализации
+`WallpaperExtensionKit` (`snapshot` в API есть — и в `WallpaperProxy`, и в
+`snapshotAllSpaces`). Строк, описывающих «остановить анимацию рабочего стола →
 снять стоп-кадр → скрыть окна → запустить заставку», в агенте не найдено:
 `starting animation` относится к запуску анимации объекта заставки, а не к
 предшествующей заморозке стола. Поэтому составная последовательность
 **не выводится**; отрисовка окна блокировки, снимок для Mission Control и
-момент подмены поверхности остаются кодом хоста и оконного сервера.
+момент подмены поверхности из этих артефактов не видны.
 
 Отдельно: `AerialActivityScheduler`, `NSBackgroundActivityScheduler`,
 идентификаторы `com.apple.wallpaper.aerialactivity.update` и
 `com.apple.wallpaper.aerials.background-activity`, а также
 `XPC_ACTIVITY_REQUIRE_NETWORK_CONNECTIVITY` /
-`_REQUIRE_INEXPENSIVE_NETWORK_CONNECTIVITY` относятся к фоновому обновлению
-манифеста, а не к запуску заставки. Наличие этих имён не означает, что они
-участвуют в переходе.
+`_REQUIRE_INEXPENSIVE_NETWORK_CONNECTIVITY` — по именам это фоновая
+активность обновления манифеста; в запуске заставки или переходе они не
+наблюдались, и их участие там не установлено.
 
 ## 7. Что нужно снять, чтобы закрыть оставшиеся вопросы
 
@@ -322,7 +307,6 @@ Core Animation у агента используется, но какое сво�
 | Вопрос | Что даст ответ |
 | --- | --- |
 | Реализация перехода между клипами | Дизассемблирование `WallpaperExtensionKit`/`VideoWallpaper` (в этом образе отсутствует: dyld shared cache не входит в системный том) либо покадровая запись экрана на границе двух Aerial с таймстампами |
-| Числа в переходе агента (длительность, кривая, какое свойство) | Дизассемблирование `SharedWallpaper`/`LayerMultiplexer`/`DesktopEffectsCalculationUpdater` в уже извлечённом `WallpaperAgent`: в строках только имена, без констант |
 | Какие XPC-вызовы и в каком порядке шлёт агент | Имена API уже есть (`acquire`/`update`/`invalidate`/`snapshot`/`provideSettingsViewModels`); нужна трасса XPC «агент ↔ расширение» |
 | Что приходит в `presentationMode`/`activityState` при блокировке и старте заставки | Логирование значений в точке входа `make(request:host:)` на живой системе |
 | Кто вызывает `snapshot` и что делает с `IOSurface`/`CGImage` | Хук в API есть; нужна трасса вызовов агента и потребителя снимка (Mission Control, экспорт) |
@@ -336,9 +320,9 @@ Core Animation у агента используется, но какое сво�
 `onContentEnd`/`afterDuration`, персистентный порядок, предзагрузка
 следующего файла, защита занятых файлов от удаления).
 
-Граница проходит не по «расширение / всё остальное», а по трём уровням:
-композитинг слоёв делает агент (`LayerMultiplexer`), переход внутри
-`VideoWallpaper` — фреймворк, а момент заморозки и handoff в заставку не
-установлены ни для одного из них. Поэтому любое утверждение о «точной
-формуле плавности» без дизассемблирования `WallpaperAgent` и
-`WallpaperExtensionKit` остаётся гипотезой.
+Граница: список файлов и его обновление — расширение; слой, режимы,
+удержание старого экземпляра и desktop effects — агент; воспроизведение и
+переход — предположительно `WallpaperExtensionKit`, потому что в расширении
+нет ни одного API работы с кадром. Момент заморозки и handoff в заставку не
+установлен ни для одного из трёх, поэтому любое утверждение о «точной формуле
+плавности» без дизассемблирования агента и фреймворка остаётся гипотезой.
