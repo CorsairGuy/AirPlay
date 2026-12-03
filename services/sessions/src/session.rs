@@ -254,6 +254,10 @@ impl Session {
             };
             let request_clock = self.ctx.player.time.selected_reading();
             let request_local = clock::now_ns();
+            // Трасса пишется до и после обработчика, чтобы в одном прогоне
+            // были видны и запрос, и фактический статус ответа.
+            let traced_at = std::time::Instant::now();
+            media::wire::request("core", &req, &self.peer);
             let (mut resp, keys) = self.handle(&req);
             if let Some(reading) = request_clock
                 && self
@@ -276,6 +280,7 @@ impl Session {
                 "Server",
                 format!("AirTunes/{}", self.ctx.device.source_version),
             );
+            media::wire::response("core", &req, &resp, traced_at.elapsed());
             let mut bytes = Vec::new();
             resp.encode(&mut bytes);
             match &mut self.channel {
@@ -289,6 +294,7 @@ impl Session {
                 self.channel = Some(Channel::new(keys));
                 self.wire = std::mem::take(&mut self.plain);
                 info!(peer = %self.peer, "канал зашифрован");
+                media::wire::state("core", None, "plain", "encrypted", "pair.complete");
             }
         }
     }
@@ -301,11 +307,41 @@ impl Session {
                 resp.headers.insert("Public", PUBLIC);
                 (resp, None)
             }
-            ("GET", "/info") => (
-                Response::to(req, 200)
-                    .with_body(BPLIST, self.ctx.device().info_plist_for(Some(&self.peer))),
-                None,
-            ),
+            ("GET", "/info") => {
+                // Карточка, которую читает отправитель: фиксируем, что именно
+                // мы объявили, иначе C-03/C-04/U-01 нечем проверить.
+                let device = self.ctx.device();
+                media::wire::emit(
+                    "core",
+                    "info.card",
+                    None,
+                    &[
+                        (
+                            "features",
+                            media::wire::Val::str(format!("0x{:X}", device.features.0)),
+                        ),
+                        ("features_txt", media::wire::Val::str(device.features.to_txt())),
+                        (
+                            "status_flags",
+                            media::wire::Val::U64(device.status_flags as u64),
+                        ),
+                        ("model", media::wire::Val::str(device.model.clone())),
+                        (
+                            "srcvers",
+                            media::wire::Val::str(device.source_version.clone()),
+                        ),
+                        (
+                            "accessory_type",
+                            media::wire::Val::U64(device.accessory_type.unwrap_or(0)),
+                        ),
+                    ],
+                );
+                (
+                    Response::to(req, 200)
+                        .with_body(BPLIST, device.info_plist_for(Some(&self.peer))),
+                    None,
+                )
+            }
             // `/info` — карточка и qualifier; `/server-info` — плоский ответ
             // для video-ветки после pair-verify (openairplay airplay-spec).
             ("GET", "/server-info") => (self.server_info(req), None),
