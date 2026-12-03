@@ -194,6 +194,48 @@
 - Следствие: у MRP есть несколько локальных каналов и как минимум один именованный межустройственный (`groupRemoteControl.messaging`). Какой из них соответствует обмену MRP на сети, из имён не следует; соответствие локального вызова сетевому сообщению нужно доказывать отдельно.
 - Остаётся неизвестным: framing, корреляция ответов, полный набор полей now-playing и очереди, поведение после разрыва; является ли `groupRemoteControl.messaging` тем же каналом, что и MRP, или отдельным групповым пультом.
 
+## AirDrop и общий буфер (3 декабря 2026)
+
+Уровень — **признак**: строки, имена классов и селекторов в `sharingd` и `pasted` указанных сборок. Профили: iOS 27.2 (24B119) — `sharingd` и `pasted`; macOS 27.2 (26B123) — `sharingd`; для tvOS/audioOS 27.2 (24K122) есть только отобранные строки, и они у этих двух профилей совпадают побайтно. Ни один пункт не проверен обменом; формат сообщений на проводе из этих данных не следует.
+
+### R-13 — AirDrop: три слоя обнаружения, согласие как отдельный запрос, обработчики по типам
+
+- Обнаружение опирается на сервисные типы, найденные в `sharingd` обеих платформ: `_airdrop._tcp`, `_airdrop-alt._tcp`, `_continuity._tcp`, `_device-info._tcp` (рядом — `_http._tcp`, `_file._tcp`, `_smb._tcp` и др.). Наличие двух типов для AirDrop (`_airdrop` и `_airdrop-alt`) само по себе означает, что одно имя сервиса не описывает весь механизм.
+- В компоненте три независимых слоя: AWDL (`SDAirDropAWDLSingleBandManager`), BLE (`SDAirDropBLEBroadcaster`, `SDAirDropBLEController`) и Bonjour (`SDAirDropBonjourBrowser`, `SDAirDropBonjourServer`, `SDAirDropBonjourDiscoverConnection`), плюс `SDAirDropConnectionCache`. То есть «найти приёмник», «получить согласие» и «передать файл» — разные механизмы с разными транспортами.
+- Согласие оформлено отдельным запросом и ответом: `AskRequest`, `AskResponse` и их `CodingKeys`, `SDAirDropAskRunnerProtocol`, `SDAirDropAskFanoutHelper` (один запрос сразу нескольким приёмникам), `SDPermissionRequestTask`; отказ и отмена обрабатываются отдельно, есть троттлинг «слишком скоро после отмены пользователем».
+- Передача разложена по обработчикам содержимого: `SDAirDropContentHandler*` (например, `...AppStoreLinks`, `...CalendarEvents`, `...Contacts`, `...CredentialLinks`, `...CustomDestinationProviding`), а также `SDAirDropCompressor` и `SDAirDropAgent`/`SDAirDropAgentClient` у отправителя.
+- Видимость «только для контактов» опирается на `SDAirDropContactHashManager` и на серверные задачи `SDAppleIDServerTask` (`_parseCreateCertificateResponse`, `_parseFetchCertificateResponse`, `_parseFindPersonResponse`, `_parseGetMyInfoResponse`). В этой реализации видимость и удостоверение личности не сводятся к локальному обмену: в коде есть обращения за сертификатом и данными о человеке.
+- Масштаб поверхности: 666 уникальных имён классов `SD*` в iOS-сборке и 577 в macOS; строк, содержащих `SDAirDrop`, — 907 и 1762. Совпадение имени класса между версиями не означает совпадения поведения.
+- Числовых портов `8770`–`8772` в строках обеих сборок нет (0 совпадений): порт не зашит здесь как литерал.
+- Остаётся неизвестным: ключи и значения TXT-записей `_airdrop._tcp` и `_airdrop-alt._tcp`; метод и путь HTTP-обмена; формат манифеста элементов и метаданных; где и как сравниваются версии; содержимое BLE-объявления; как связаны имя из Apple ID, сертификат и сессионный ключ.
+- Что проверить: снятая TXT-запись с обеих сторон; один и тот же файл в режимах «только контакты» и «всем» с одновременной фиксацией BLE, AWDL и Bonjour; поведение при отсутствии сети (видимость должна деградировать, а не молча менять смысл).
+
+### R-14 — `pasted`: модель локального буфера, согласие и ленивая загрузка
+
+- `pasted` — XPC-сервер буфера: `pasteboardServiceListener`, `PBNewClientToServerXPCInterface`, `getPasteboardNamed:bundleID:teamID:createIfNeeded:localOnly:processInfo:deviceIsLocked:completionBlock:`, `savePasteboard:...`, `getAllPasteboardsCompletionBlock`, уведомления с `changeCount` и списком удалённых UUID (`initWithNotificationState:changeCount:sharingToken:removedItemUUIDs:`).
+- Загрузка разделена на метаданные и данные: `isRemoteMetadataLoaded` / `isRemoteDataLoaded`, `workQueue_faultMetadataForRemotePasteboard:` и `workQueue_faultDataForRemotePasteboard:`. Сначала приходит описание (типы, размер), содержимое — по запросу (`getDataFileWithCompletionBlock:`).
+- Типы в бинарнике не перечислены: есть `availableTypes`, `itemQueue_typeOrder` и запрос `requestItemFromPasteboardWithName:...typeIdentifier:...`, но строк вида `public.utf8-plain-text` или `public.file-url` в этой сборке 0. Идентификаторы берутся из системного реестра типов, поэтому «список поддерживаемых типов» из файла вычитать нельзя.
+- Согласие привязано к процессу, а не к заявлению приложения: `PBAuditTokenInfo`, `accessToPasteboard:auditTokenInfo:authenticationMessage:sharingToken:dataOwner:`, `pasteAccessFromTCCForAuditTokenInfo:`, `tccAuthorizationRightForAuditTokenInfo:`, право `com.apple.private.tcc.manager.check-by-audit-token`, интерактивный запрос `requestUserAuthorizationForPasteboard:...completionHandler:` с записью решения.
+- Классификация вставки раздельная: `isPasteNativeForPasteboard:`, `isPasteTimelyForPasteboard:currentTimestamp:`, `isPasteExemptForPasteboard:`, `isPasteManageableForPasteboard:auditTokenInfo:dataOwner:` — «своя», «свежая», «освобождённая» и «управляемая» проверяются по отдельности, а не одним флагом.
+- Ограничение по времени: `UISPasteSharingToken`, `_PBSharingTokenTimeoutInterval`, `isSharingTokenValidForPasteboard:token:` — доступ по токену с истечением срока.
+- Блокировка устройства учитывается явно: `deviceIsLocked`, `isDeviceLockedPasteboard`, `setDeviceLockedPasteboard`. Срок жизни и очистка: `deleteIfExpired`, `deletePasteboardNamed:bundleID:teamID:completionBlock:`, `workQueue_deleteOrphanedPasteboardFiles`.
+- Continuity-часть в этом процессе только объявляет и запрашивает: «Advertising general pasteboard over Continuity.» и «Not advertising local-only general pasteboard over Continuity.», `isContinuityPasteboardWithManagedDataAllowed`, `anyContinuityDisplay`, `DRPasteAnnouncementContinuityEndpoint`, а ошибки — «Failed to announce paste due to XPC error» и «Failed to announce deny due to XPC error». Значит объявление и отказ уходят по XPC в другой процесс.
+- Сетевой стороны в этом наборе нет: в `sharingd` обеих платформ строк с `pasteboard` и `sharingToken` — 0. Какой компонент владеет межустройственным каналом, по этим данным не определяется.
+- Отдельный серверный механизм: `requestPatternDetectionsFromPasteboardWithName:...patterns:needValues:` и `PBDataDetective` — распознавание (телефон, адрес и т. п.) выполняется на стороне буфера, а не клиентом.
+- macOS: в системе присутствует агент `com.apple.coreservices.UASharedPasteboardProgressUI` — отдельный индикатор прогресса общей вставки; самого `pasted` в наборе macOS нет, поэтому построчное сравнение между платформами не выполнено.
+- Остаётся неизвестным: сообщения announce/deny/типы/данные на проводе и их кодировка; кто владеет каналом; формат sharing-токена; как выбирается транспорт (BLE-триггер плюс Wi-Fi или инфраструктурная сеть).
+- Что проверить: копирование на iPhone отдельно при выключенном Bluetooth и выключенном Wi-Fi; вставка на Mac после истечения таймаута токена; вставка при заблокированном устройстве.
+
+### R-15 — Что из этого реализуемо на Windows
+
+| Механизм | Что требуется по свидетельствам | Вердикт |
+| --- | --- | --- |
+| AirDrop: обнаружение и передача | AWDL-слой, BLE-объявление, Bonjour, сертификат и данные о человеке с серверной задачи Apple ID, сотни классов логики | Несовместимо: в Windows нет AWDL-стека и доступа к такому удостоверению. Свой обмен файлами по Bonjour/HTTP — это не AirDrop, и называть его так нельзя |
+| Общий буфер Apple: канал между устройствами | XPC-объявление, sharing-токен с таймаутом, проверка TCC по audit token, неизвестный межустройственный канал | Несовместимо. Модель (типы → данные по запросу, короткоживущий токен, явное согласие) воспроизводима в собственном протоколе, но не на проводе Apple |
+| Локальная часть буфера | типы из системного реестра, разделение метаданных и данных, срок жизни, учёт блокировки | Воспроизводимо у себя; для совместимости с iPhone бесполезно без второй половины |
+
+Вывод: ни AirDrop, ни общий буфер Apple на Windows не реализуются совместимо. Всё, что имеет смысл делать, — собственный обмен с явным согласием и сроком жизни, и его нельзя выдавать за AirDrop или Continuity.
+
 ## Неизвестные данные по направлениям
 
 | ID | Область | Вопрос | Что нужно для проверки |
@@ -204,8 +246,8 @@
 | U-04 | FairPlay | Граница `/fp-setup`, pair-setup/verify, ключей сеанса и защищённого контента; различия v2/v3/mode. | Независимые корректные и отрицательные векторы для конкретного профиля; не приравнивать совпадение длины к успешной авторизации. |
 | U-05 | MRP | Полные значения полей protobuf, framing, корреляция ответов, now-playing, очереди, групповое состояние и восстановление после разрыва. | Векторы с неизвестными/повторёнными полями, разные версии и реальные команды. |
 | U-06 | Companion | Объявление `_companion-link._tcp`, OPACK, состояние pair-verify, ограничения пульта и взаимодействие с MRP. | Независимые векторы и устройства; имя сервиса само не раскрывает формат. |
-| U-07 | AirDrop | Обнаружение, согласие, каналы, аутентификация и передача файлов. | Отдельный профиль и сценарии отправки/приёма; не считать AirDrop частью AirPlay. |
-| U-08 | Clipboard/Handoff | Обнаружение соседнего устройства, типы/запрос данных буфера, срок жизни, доступ и ограничения iOS. | Тесты пользовательского согласия и различных состояний приложения; совместимость с Windows пока не доказана. |
+| U-07 | AirDrop | Обнаружение, согласие, каналы, аутентификация и передача файлов. | Отдельный профиль и сценарии отправки/приёма; не считать AirDrop частью AirPlay. См. R-13. |
+| U-08 | Clipboard/Handoff | Обнаружение соседнего устройства, типы/запрос данных буфера, срок жизни, доступ и ограничения iOS. | Тесты пользовательского согласия и различных состояний приложения; совместимость с Windows пока не доказана. См. R-14, R-15. |
 | U-09 | Aerial | Схема каталога, соответствие asset/category/URL, локализация, shuffle, cache и переходы; видео и отдельные анимации рассматривать раздельно. | Проверить модель данных, каталог и воспроизведение; не утверждать DRM по одному имени службы. |
 | U-10 | Windows | Раздельные устройства аудио/видео, таймстемпы, выбор сетевого интерфейса, переносимость библиотек и длительные сессии. | Тестовая матрица ОС/сети/кодеков, деградация сети и несколько устройств. |
 
@@ -225,7 +267,7 @@
 | --- | --- | --- | --- |
 | D-01 | tvOS 27.2 / audioOS 27.2, 24K122 | Для синхронизации присутствует служба `clocksyncd`; её реализации в двух указанных профилях идентичны побайтно. Встречаются имена `TSDgPTPClock`, `GrandmasterID`, `IOTimeSyncUnicastUDPv4PtPPort`, `IOTimeSyncUnicastUDPv6PtPPort`. | Применяемые в каждом типе AirPlay-сессии параметры, формат и порядок пакетов, путь задержки и отклонение часов. Идентичность одного компонента не доказывает идентичность остальной системы. |
 | D-02 | iOS 27.2 / 24B119 | В `airplayd` присутствует идентификатор `com.apple.timesync.ptp.manager`. | Какая ветка сеанса обращается к нему, каким интерфейсом и всегда ли она требуется. |
-| D-03 | iOS 27.2 / 24B119 | В `pasted` присутствуют имена операций `ContinuityPasteboard` и сообщения о запросе типов и данных удалённого буфера. | Формат межустройственного запроса, правила доступа, активация в фоне и совместимость со сторонним узлом. Локальный идентификатор не является сетевым endpoint. |
+| D-03 | iOS 27.2 / 24B119 | В `pasted` присутствуют имена операций `ContinuityPasteboard` и сообщения о запросе типов и данных удалённого буфера. | Формат межустройственного запроса, правила доступа, активация в фоне и совместимость со сторонним узлом. Локальный идентификатор не является сетевым endpoint. Уточнено в R-14. |
 | D-04 | macOS 27.2 / 26B123 | `mediaremoted` настроен на локальные службы `com.apple.mediaremoted.xpc`, `com.apple.mediacontrol.xpc` и уведомления изменения громкости DACP/AirPlay. | Сопоставление этих локальных событий с MRP/DACP-командами на сети и конкретными состояниями воспроизведения. |
 | D-05 | tvOS 27.2 / 24K122 | В `rapportd` присутствуют `_companion-link._tcp` и имена операций PairVerify. | Точное объявление TXT, версия OPACK, порядок сообщений и условия авторизации; наличие имён не доказывает успешное сопряжение. |
 | D-06 | tvOS 27.2 / 24K122 | В модели Aerial встречаются сущности `Asset`, `Category`, `Subcategory`, `User` и имена `remoteURLs`, `pointsOfInterest`, `includeInShuffle`, `playOrder`, `previewImageURL`. | Тип каждого поля, связи, необязательность, версии миграции и соответствие внешнему каталогу. |
