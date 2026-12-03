@@ -15,7 +15,7 @@ mod source;
 
 pub use fetch::{Fetcher, MAX_SEGMENT_BYTES};
 pub use source::{SegmentReader, VodSource};
-#[cfg(all(test, feature = "ffmpeg"))]
+#[cfg(test)]
 mod testserver;
 
 #[cfg(feature = "ffmpeg")]
@@ -157,8 +157,18 @@ pub fn validate_redirect(from: &Url, to: &Url) -> Result<(), Error> {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Playlist {
     pub variants: Vec<Variant>,
+    /// First `EXT-X-MEDIA:TYPE=AUDIO` rendition, when the master separates
+    /// sound from video (YouTube and most HLS services do).
+    pub audio: Option<Url>,
     pub segments: Vec<Segment>,
     pub live: bool,
+    /// `EXT-X-MEDIA-SEQUENCE`: the sequence number of the first segment.
+    /// Kept as confirmed playlist data; a VOD timeline is still the sum of
+    /// `EXTINF` durations.
+    pub media_sequence: u64,
+    /// `EXT-X-DISCONTINUITY-SEQUENCE`: how many discontinuities preceded the
+    /// first segment. Used to mark a timeline restart, not to shift playback.
+    pub discontinuity_sequence: u64,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -173,6 +183,9 @@ pub struct Segment {
     pub uri: Url,
     pub duration_ms: u64,
     pub initialization_segment: Option<Url>,
+    /// `EXT-X-DISCONTINUITY` preceded this segment: its media timestamps may
+    /// restart, so the demuxer must not treat the join as a continuous timeline.
+    pub discontinuity: bool,
 }
 
 pub fn parse_playlist(base: &Url, bytes: &[u8]) -> Result<Playlist, Error> {
@@ -189,14 +202,39 @@ pub fn parse_playlist(base: &Url, bytes: &[u8]) -> Result<Playlist, Error> {
         return Err(Error::Playlist("missing #EXTM3U or too many lines".into()));
     }
     let mut variants = Vec::new();
+    let mut audio = None;
     let mut segments = Vec::new();
     let mut pending_variant = None;
     let mut pending_duration = None;
     let mut initialization_segment = None;
     let mut live = true;
+    let mut pending_discontinuity = false;
+    let mut media_sequence = 0u64;
+    let mut discontinuity_sequence = 0u64;
     for line in lines.into_iter().skip(1) {
         if line == "#EXT-X-ENDLIST" {
             live = false;
+        } else if line == "#EXT-X-DISCONTINUITY" {
+            if pending_discontinuity {
+                return Err(Error::Playlist("repeated EXT-X-DISCONTINUITY".into()));
+            }
+            pending_discontinuity = true;
+        } else if let Some(attrs) = line.strip_prefix("#EXT-X-MEDIA:") {
+            if attr_string(attrs, "TYPE").as_deref() == Some("AUDIO") && audio.is_none() {
+                if let Some(reference) = attr_string(attrs, "URI") {
+                    audio = Some(base.join(&reference)?);
+                }
+            }
+        } else if let Some(value) = line.strip_prefix("#EXT-X-MEDIA-SEQUENCE:") {
+            media_sequence = value
+                .trim()
+                .parse()
+                .map_err(|_| Error::Playlist("invalid EXT-X-MEDIA-SEQUENCE".into()))?;
+        } else if let Some(value) = line.strip_prefix("#EXT-X-DISCONTINUITY-SEQUENCE:") {
+            discontinuity_sequence = value
+                .trim()
+                .parse()
+                .map_err(|_| Error::Playlist("invalid EXT-X-DISCONTINUITY-SEQUENCE".into()))?;
         } else if let Some(attrs) = line.strip_prefix("#EXT-X-STREAM-INF:") {
             if variants.len() >= MAX_VARIANTS {
                 return Err(Error::Limit);
@@ -255,6 +293,7 @@ pub fn parse_playlist(base: &Url, bytes: &[u8]) -> Result<Playlist, Error> {
                     uri,
                     duration_ms,
                     initialization_segment: initialization_segment.clone(),
+                    discontinuity: std::mem::take(&mut pending_discontinuity),
                 });
             }
         }
@@ -262,10 +301,18 @@ pub fn parse_playlist(base: &Url, bytes: &[u8]) -> Result<Playlist, Error> {
     if pending_variant.is_some() || pending_duration.is_some() {
         return Err(Error::Playlist("playlist ended before a URI".into()));
     }
+    if pending_discontinuity {
+        return Err(Error::Playlist(
+            "EXT-X-DISCONTINUITY without a segment".into(),
+        ));
+    }
     Ok(Playlist {
         variants,
+        audio,
         segments,
         live,
+        media_sequence,
+        discontinuity_sequence,
     })
 }
 
@@ -322,6 +369,127 @@ fn attr_u64(attrs: &str, name: &str) -> Option<u64> {
 mod tests {
     use super::*;
 
+    /// Векторы SSRF-защиты: адреса написаны руками, без DNS и сети.
+    #[test]
+    fn cast_urls_must_be_public_http_or_https() {
+        for url in [
+            "file:///etc/passwd",
+            "ftp://example.com/x.m3u8",
+            "data:text/plain,hello",
+            "https://user:pass@cdn.example/x.m3u8",
+            "http://127.0.0.1/x.m3u8",
+            "http://10.0.0.1/x.m3u8",
+            "http://169.254.1.1/x.m3u8",
+            "http://0.0.0.0/x.m3u8",
+            "http://224.0.0.1/x.m3u8",
+            "http://100.64.0.1/x.m3u8",
+            "http://192.0.2.1/x.m3u8",
+            "http://198.18.0.1/x.m3u8",
+            "http://[::1]/x.m3u8",
+            "http://[::ffff:127.0.0.1]/x.m3u8",
+            "http://[::ffff:10.0.0.1]/x.m3u8",
+            "http://[fe80::1]/x.m3u8",
+            "http://[fd00::1]/x.m3u8",
+            "http://[2001:db8::1]/x.m3u8",
+            "http://[2002:7f00:1::]/x.m3u8",
+            "http://[ff02::1]/x.m3u8",
+        ] {
+            assert!(Url::parse(url).is_err(), "{url} must be refused");
+        }
+        for url in [
+            "https://cdn.example/video/master.m3u8",
+            "http://8.8.8.8/x.m3u8",
+            "http://[2606:4700:4700::1111]/x.m3u8",
+            "http://[::ffff:8.8.8.8]/x.m3u8",
+        ] {
+            assert!(Url::parse(url).is_ok(), "{url} must be allowed");
+        }
+    }
+
+    /// Ссылка в плейлисте и редирект не обходят проверку адреса.
+    #[test]
+    fn playlist_references_and_redirects_are_revalidated() {
+        let base = Url::parse("https://cdn.example/video/master.m3u8").unwrap();
+        assert!(base.join("seg-1.ts").is_ok());
+        assert!(base.join("http://127.0.0.1/seg.ts").is_err());
+        assert!(base.join("//[::1]/seg.ts").is_err());
+        assert!(base.join("file:///etc/passwd").is_err());
+        let https = Url::parse("https://cdn.example/a").unwrap();
+        let downgrade = Url::parse("http://cdn.example/b").unwrap();
+        let upgrade = Url::parse("https://cdn.example/c").unwrap();
+        assert_eq!(
+            validate_redirect(&https, &downgrade),
+            Err(Error::UnsafeRedirect)
+        );
+        assert_eq!(validate_redirect(&https, &upgrade), Ok(()));
+    }
+
+    /// Мастер с отдельной звуковой дорожкой отдаёт её плееру.
+    #[test]
+    fn master_playlist_exposes_the_audio_rendition() {
+        let base = Url::parse("https://cdn.example/v/master.m3u8").unwrap();
+        let playlist = parse_playlist(
+            &base,
+            b"#EXTM3U
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aud\",NAME=\"en\",URI=\"audio/en.m3u8\"
+#EXT-X-STREAM-INF:BANDWIDTH=1
+v.m3u8
+",
+        )
+        .unwrap();
+        assert_eq!(
+            playlist.audio.unwrap().as_str(),
+            "https://cdn.example/v/audio/en.m3u8"
+        );
+        assert_eq!(playlist.variants.len(), 1);
+    }
+
+    /// Разрыв таймлайна и номера последовательностей — подтверждённые данные.
+    #[test]
+    fn parses_discontinuity_and_media_sequence() {
+        let base = Url::parse("https://cdn.example/v/index.m3u8").unwrap();
+        let playlist = parse_playlist(
+            &base,
+            b"#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:7\n#EXT-X-DISCONTINUITY-SEQUENCE:2\n#EXTINF:1,\na.ts\n#EXT-X-DISCONTINUITY\n#EXTINF:1,\nb.ts\n#EXT-X-ENDLIST\n",
+        )
+        .unwrap();
+        assert_eq!(playlist.media_sequence, 7);
+        assert_eq!(playlist.discontinuity_sequence, 2);
+        assert_eq!(playlist.segments.len(), 2);
+        assert!(!playlist.segments[0].discontinuity);
+        assert!(playlist.segments[1].discontinuity);
+        assert!(!playlist.live);
+    }
+
+    #[test]
+    fn discontinuity_and_sequence_tags_are_strict() {
+        let base = Url::parse("https://cdn.example/v/index.m3u8").unwrap();
+        assert!(matches!(
+            parse_playlist(
+                &base,
+                b"#EXTM3U\n#EXT-X-DISCONTINUITY\n#EXT-X-DISCONTINUITY\n#EXTINF:1,\na.ts\n"
+            ),
+            Err(Error::Playlist(_))
+        ));
+        assert!(matches!(
+            parse_playlist(
+                &base,
+                b"#EXTM3U\n#EXT-X-DISCONTINUITY\n#EXTINF:1,\na.ts\n#EXT-X-DISCONTINUITY\n"
+            ),
+            Err(Error::Playlist(_))
+        ));
+        assert!(matches!(
+            parse_playlist(
+                &base,
+                b"#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:x\n#EXTINF:1,\na.ts\n"
+            ),
+            Err(Error::Playlist(_))
+        ));
+        let live = parse_playlist(&base, b"#EXTM3U\n#EXTINF:1,\na.ts\n").unwrap();
+        assert!(live.live, "a playlist without ENDLIST is still live");
+        assert_eq!(live.media_sequence, 0);
+    }
+
     #[test]
     fn parses_master_and_media_playlists() {
         let base = Url::parse("https://cdn.example/video/master.m3u8").unwrap();
@@ -335,6 +503,81 @@ mod tests {
             parse_playlist(&base, b"#EXTM3U\n#EXTINF:2.5,\nseg-1.ts\n#EXT-X-ENDLIST\n").unwrap();
         assert_eq!(media.segments[0].duration_ms, 2500);
         assert!(!media.live);
+    }
+
+    #[test]
+    fn relative_segments_resolve_against_the_playlist_url() {
+        let base = Url::parse("https://cdn.example/video/show/index.m3u8").unwrap();
+        let playlist = parse_playlist(
+            &base,
+            b"#EXTM3U
+#EXTINF:1,
+seg.ts
+#EXTINF:1,
+../shared/seg2.ts
+#EXTINF:1,
+/root/seg3.ts
+#EXTINF:1,
+sub/../seg4.ts?token=1
+#EXT-X-ENDLIST
+",
+        )
+        .unwrap();
+        let uris: Vec<_> = playlist
+            .segments
+            .iter()
+            .map(|segment| segment.uri.as_str())
+            .collect();
+        assert_eq!(
+            uris,
+            [
+                "https://cdn.example/video/show/seg.ts",
+                "https://cdn.example/video/shared/seg2.ts",
+                "https://cdn.example/root/seg3.ts",
+                "https://cdn.example/video/show/seg4.ts?token=1"
+            ]
+        );
+    }
+
+    #[test]
+    fn repeated_segments_are_not_silently_deduplicated() {
+        let base = Url::parse("https://cdn.example/a.m3u8").unwrap();
+        let playlist = parse_playlist(
+            &base,
+            b"#EXTM3U
+#EXTINF:1,
+loop.ts
+#EXTINF:1,
+loop.ts
+#EXT-X-ENDLIST
+",
+        )
+        .unwrap();
+        assert_eq!(playlist.segments.len(), 2, "повтор в плейлисте сохраняется");
+        assert_eq!(playlist.segments[0].uri, playlist.segments[1].uri);
+    }
+
+    #[test]
+    fn a_relative_playlist_cannot_escape_to_another_host() {
+        let base = Url::parse("https://cdn.example/video/index.m3u8").unwrap();
+        // Абсолютный URL остаётся абсолютным, но проверка хоста — на загрузке.
+        let playlist = parse_playlist(
+            &base,
+            b"#EXTM3U
+#EXTINF:1,
+https://other.example/seg.ts
+#EXT-X-ENDLIST
+",
+        )
+        .unwrap();
+        assert_eq!(
+            playlist.segments[0].uri.as_str(),
+            "https://other.example/seg.ts"
+        );
+        assert_eq!(
+            Url::parse("file:///etc/passwd").unwrap_err(),
+            Error::UnsupportedScheme
+        );
     }
 
     #[test]

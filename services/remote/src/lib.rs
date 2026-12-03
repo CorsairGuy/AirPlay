@@ -13,6 +13,7 @@ pub mod card_transport;
 pub mod continuous_control;
 pub mod model;
 pub mod mrp_service;
+pub mod output_card;
 pub mod output_control;
 pub mod output_selection;
 pub mod schema;

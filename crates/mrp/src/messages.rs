@@ -341,7 +341,10 @@ pub fn state(
     queue.int(f::PlaybackQueue::location, 0);
     let wanted = request.is_none_or(|r| {
         use f::PlaybackQueueRequestMessage as q;
-        r.number(q::location).unwrap_or(0) == 0 && r.number(q::length) != Some(0)
+        // Both fields are protobuf int32. A negative length is encoded as a
+        // sign-extended varint and must not be mistaken for a huge positive one.
+        r.number(q::location).unwrap_or(0) == 0
+            && r.number(q::length).is_none_or(|length| (length as i32) > 0)
     });
     if !now.title.is_empty() && wanted {
         queue.node(f::PlaybackQueue::contentItems, &content_item(now, request));
@@ -388,8 +391,15 @@ fn supported_commands(now: &NowPlaying) -> Node {
     supported
 }
 
+// Match the existing remote card limit and leave room for the surrounding MRP frame.
+const MAX_CARD_ARTWORK_BYTES: usize = 2 * 1024 * 1024;
+
 fn content_item(now: &NowPlaying, request: Option<&Node>) -> Node {
     use f::ContentItemMetadata as m;
+    let artwork = now
+        .artwork
+        .as_ref()
+        .filter(|art| !art.data.is_empty() && art.data.len() <= MAX_CARD_ARTWORK_BYTES);
     let mut md = Node::default();
     md.text(m::title, &now.title)
         .text(m::trackArtistName, &now.artist)
@@ -398,14 +408,14 @@ fn content_item(now: &NowPlaying, request: Option<&Node>) -> Node {
         .float(m::playbackRate, if now.playing { 1.0 } else { 0.0 })
         .float(m::defaultPlaybackRate, 1.0)
         .double(m::elapsedTimeTimestamp, cocoa_now())
-        .boolean(m::artworkAvailable, now.artwork.is_some());
+        .boolean(m::artworkAvailable, artwork.is_some());
     if let Some(duration) = now.duration.filter(|d| d.is_finite() && *d > 0.0) {
         md.double(m::duration, duration);
     }
     let mut item = Node::default();
     item.text(f::ContentItem::identifier, &now.content_id);
     let (mut width, mut height) = (0, 0);
-    if let Some(art) = &now.artwork {
+    if let Some(art) = artwork {
         (width, height) = (art.width, art.height);
         md.text(m::artworkMIMEType, &art.mime)
             .text(m::artworkIdentifier, &art.id);
@@ -672,6 +682,59 @@ mod tests {
         assert_eq!(
             item.raw(f::ContentItem::artworkData),
             Some(&[0xff, 0xd8, 0xff][..])
+        );
+    }
+
+    #[test]
+    fn one_item_queue_honors_requested_range_and_correlation() {
+        use f::PlaybackQueueRequestMessage as q;
+        let d = device();
+        let now = playing();
+        for (location, length, expected) in [
+            (0, 1, true),
+            (0, 0, false),
+            (1, 1, false),
+            (u64::MAX, 1, false),
+            (0, u64::MAX, false),
+        ] {
+            let mut request = Node::default();
+            request
+                .int(q::location, location)
+                .int(q::length, length)
+                .text(q::requestID, "range-id");
+            let answer = state(&d, &now, Some(&request), None);
+            let body = answer.nested(f::ProtocolMessage::setStateMessage).unwrap();
+            let queue = body.nested(f::SetStateMessage::playbackQueue).unwrap();
+            assert_eq!(queue.string(f::PlaybackQueue::requestId), Some("range-id"));
+            assert_eq!(
+                queue.raw(f::PlaybackQueue::contentItems).is_some(),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn oversized_artwork_is_not_emitted_or_advertised() {
+        let d = device();
+        let mut now = playing();
+        now.artwork.as_mut().unwrap().data = Arc::new(vec![7; MAX_CARD_ARTWORK_BYTES + 1]);
+        let mut request = Node::default();
+        request.double(f::PlaybackQueueRequestMessage::artworkWidth, 600.0);
+        let response = state(&d, &now, Some(&request), None);
+        let body = response
+            .nested(f::ProtocolMessage::setStateMessage)
+            .unwrap();
+        let queue = body.nested(f::SetStateMessage::playbackQueue).unwrap();
+        let item = queue.nested(f::PlaybackQueue::contentItems).unwrap();
+        assert!(item.raw(f::ContentItem::artworkData).is_none());
+        let metadata = item.nested(f::ContentItem::metadata).unwrap();
+        assert_eq!(
+            metadata.number(f::ContentItemMetadata::artworkAvailable),
+            Some(0)
+        );
+        assert_eq!(
+            metadata.string(f::ContentItemMetadata::title),
+            Some("Песня")
         );
     }
 

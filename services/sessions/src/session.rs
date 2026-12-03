@@ -42,6 +42,9 @@ pub struct Context {
     /// URL-cast output; only configured by hosts with a video renderer.
     #[cfg(feature = "hls")]
     pub hls: Option<HlsOptions>,
+    /// FCUP playlist exchange shared by every connection.
+    #[cfg(feature = "hls")]
+    pub fcup: Option<Arc<media::hls::Fcup>>,
     /// Команды отправителю.
     pub remote: Remote,
     /// Кто разбирает канал потока 130; `None` — поток только регистрируется.
@@ -57,20 +60,21 @@ pub struct Context {
 impl Context {
     pub fn services(&self) -> Vec<mdns::Service> {
         let device = self.device();
-        vec![
-            mdns::Service {
-                service_type: mdns::AIRPLAY,
-                instance: device.name.clone(),
-                port: self.port,
-                txt: device.airplay_txt(),
-            },
-            mdns::Service {
+        let mut services = vec![mdns::Service {
+            service_type: mdns::AIRPLAY,
+            instance: device.name.clone(),
+            port: self.port,
+            txt: device.airplay_txt(),
+        }];
+        if device.raop {
+            services.push(mdns::Service {
                 service_type: mdns::RAOP,
                 instance: device.raop_instance(),
                 port: self.port,
                 txt: device.raop_txt(),
-            },
-        ]
+            });
+        }
+        services
     }
 
     /// После первого сопряжения в режиме PIN меняются флаги: объявим заново.
@@ -148,6 +152,8 @@ impl Context {
             mirror: None,
             #[cfg(feature = "hls")]
             hls: None,
+            #[cfg(feature = "hls")]
+            fcup: None,
             remote: Default::default(),
             mrp: None,
             session_group: Default::default(),
@@ -176,6 +182,7 @@ impl SessionGroup for Context {
 
 pub struct Session {
     ctx: Arc<Context>,
+    photo_owner: u64,
     peer: String,
     /// Сырые байты из сокета (шифротекст, если канал зашифрован).
     wire: Vec<u8>,
@@ -186,6 +193,8 @@ pub struct Session {
     verify: Option<PairVerify>,
     legacy: Option<LegacyServer>,
     media: Media,
+    /// На этом соединении открыт PTTH-канал событий (`POST /reverse`).
+    reverse: bool,
 }
 
 impl Session {
@@ -196,12 +205,18 @@ impl Session {
             mirror: ctx.mirror.clone(),
             #[cfg(feature = "hls")]
             hls: ctx.hls.clone(),
+            #[cfg(feature = "hls")]
+            fcup: ctx.fcup.clone(),
             remote: ctx.remote.clone(),
             mrp: ctx.mrp.clone(),
             pairing_id: ctx.device.pairing_id.clone(),
             session_group: ctx.clone(),
         };
         Self {
+            photo_owner: {
+                static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+                NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            },
             media: Media::new(&media_ctx, local, peer.ip()),
             peer: peer.to_string(),
             ctx,
@@ -211,6 +226,7 @@ impl Session {
             setup: None,
             verify: None,
             legacy: None,
+            reverse: false,
         }
     }
 
@@ -263,7 +279,7 @@ impl Session {
             let mut bytes = Vec::new();
             resp.encode(&mut bytes);
             match &mut self.channel {
-                Some(ch) => ch.seal(&bytes, out),
+                Some(ch) => ch.seal(&bytes, out)?,
                 None => out.extend_from_slice(&bytes),
             }
             if let Some(keys) = keys {
@@ -290,8 +306,18 @@ impl Session {
                     .with_body(BPLIST, self.ctx.device().info_plist_for(Some(&self.peer))),
                 None,
             ),
+            // `/info` — карточка и qualifier; `/server-info` — плоский ответ
+            // для video-ветки после pair-verify (openairplay airplay-spec).
+            ("GET", "/server-info") => (self.server_info(req), None),
+            ("POST", "/reverse") => {
+                self.reverse = true;
+                let mut resp = Response::to(req, 101);
+                resp.headers.insert("Upgrade", "PTTH/1.0");
+                resp.headers.insert("Connection", "Upgrade");
+                (resp, None)
+            }
             ("POST", "/pair-pin-start") => {
-                info!(peer = %self.peer, pin = %self.ctx.pin, "запрошен PIN для сопряжения");
+                info!(peer = %self.peer, "запрошен PIN для сопряжения");
                 (Response::to(req, 200), None)
             }
             ("POST", "/pair-setup") if req.body.len() == 32 => (self.legacy_setup(req), None),
@@ -304,12 +330,20 @@ impl Session {
             ("PUT" | "DELETE", "/photo") if self.ctx.require_pin && self.channel.is_none() => {
                 (Response::to(req, 403), None)
             }
+            ("POST", "/stop") if self.ctx.require_pin && self.channel.is_none() => {
+                (Response::to(req, 403), None)
+            }
             ("PUT", "/photo") => (self.photo_put(req), None),
             ("DELETE", "/photo") => (self.photo_delete(req), None),
             ("GET", "/slideshow-features") => (self.slideshow_features(req), None),
+
             ("POST", "/stop") => {
                 if let Some(photo) = &self.ctx.photo {
-                    photo.clear();
+                    let mut owner = photo.owner.lock().unwrap_or_else(|e| e.into_inner());
+                    if *owner == Some(self.photo_owner) {
+                        photo.clear();
+                        *owner = None;
+                    }
                 }
                 (
                     self.media
@@ -323,7 +357,11 @@ impl Session {
                     if req.method.eq_ignore_ascii_case("TEARDOWN")
                         && let Some(photo) = &self.ctx.photo
                     {
-                        photo.clear();
+                        let mut owner = photo.owner.lock().unwrap_or_else(|e| e.into_inner());
+                        if *owner == Some(self.photo_owner) {
+                            photo.clear();
+                            *owner = None;
+                        }
                     }
                     return (resp, None);
                 }
@@ -331,6 +369,30 @@ impl Session {
                 (Response::to(req, 501), None)
             }
         }
+    }
+
+    /// `GET /server-info`: the flat video-channel card. UxPlay returns the
+    /// fixed 0x27F mask here (video, photo, FairPlay, video volume, HLS,
+    /// slideshow, audio) plus macAddress/osBuildVersion/vv; an iPhone uses
+    /// this card to decide whether the HLS reverse channel can be opened.
+    fn server_info(&self, req: &Request) -> Response {
+        let device = self.ctx.device();
+        let body = format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>
+<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">
+<plist version=\"1.0\"><dict><key>deviceid</key><string>{}</string><key>macAddress</key><string>{}</string><key>features</key><integer>639</integer><key>model</key><string>{}</string><key>osBuildVersion</key><string>12B435</string><key>protovers</key><string>{}</string><key>srcvers</key><string>{}</string><key>vv</key><integer>2</integer></dict></plist>",
+            xml_escape(&device.device_id),
+            xml_escape(&device.device_id),
+            xml_escape(&device.model),
+            DeviceInfo::PROTOCOL_VERSION,
+            xml_escape(&device.source_version),
+        );
+        Response::to(req, 200).with_body("text/x-apple-plist+xml", body.into_bytes())
+    }
+
+    /// Сокет переходит в режим событий; транспорт удерживает его после 101.
+    pub fn take_reverse(&mut self) -> bool {
+        std::mem::take(&mut self.reverse)
     }
 
     fn hap_setup(&mut self, req: &Request) -> (Response, Option<ControlKeys>) {
@@ -416,6 +478,7 @@ impl Session {
         let Some(photo) = &self.ctx.photo else {
             return Response::to(req, 501);
         };
+        let mut owner = photo.owner.lock().unwrap_or_else(|e| e.into_inner());
         let asset = req.headers.get("X-Apple-AssetKey").unwrap_or_default();
         let transition = req.headers.get("X-Apple-Transition");
         let action = req
@@ -423,13 +486,19 @@ impl Session {
             .get("X-Apple-AssetAction")
             .unwrap_or_default()
             .to_ascii_lowercase();
+        if owner.is_some_and(|current| current != self.photo_owner) {
+            return Response::to(req, 403);
+        }
         let result = if action == "displaycached" {
             photo.display_cached(asset, transition)
         } else {
             photo.put(asset, transition, &req.body, action == "cacheonly")
         };
         match result {
-            Ok(()) => Response::to(req, 200),
+            Ok(()) => {
+                *owner = Some(self.photo_owner);
+                Response::to(req, 200)
+            }
             Err(error) => {
                 debug!(peer = %self.peer, "photo: {}", error.message());
                 Response::to(req, error.status())
@@ -441,6 +510,10 @@ impl Session {
         let Some(photo) = &self.ctx.photo else {
             return Response::to(req, 501);
         };
+        let owner = photo.owner.lock().unwrap_or_else(|e| e.into_inner());
+        if *owner != Some(self.photo_owner) {
+            return Response::to(req, 403);
+        }
         let asset = req
             .headers
             .get("X-Apple-AssetKey")
@@ -508,8 +581,29 @@ impl Session {
     }
 }
 
+impl Drop for Session {
+    fn drop(&mut self) {
+        if let Some(photo) = &self.ctx.photo {
+            let mut owner = photo.owner.lock().unwrap_or_else(|e| e.into_inner());
+            if *owner == Some(self.photo_owner) {
+                photo.clear();
+                *owner = None;
+            }
+        }
+    }
+}
+
 /// Legacy pair-verify: 68 байт, первые 4 — флаг шага и три нуля, без
 /// заголовка `X-Apple-HKP`, который ставят клиенты HAP.
+fn xml_escape(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
+
 fn is_legacy_verify(req: &Request) -> bool {
     req.headers.get("X-Apple-HKP").is_none()
         && req.body.len() == 68
@@ -544,6 +638,7 @@ mod tests {
                 group: None,
                 pgid: "00000000-0000-4000-8000-000000000000".into(),
                 enclosure_color: None,
+                raop: true,
             },
             identity,
             store: Box::new(MemoryStore::default()),
@@ -555,6 +650,8 @@ mod tests {
             mirror: None,
             #[cfg(feature = "hls")]
             hls: None,
+            #[cfg(feature = "hls")]
+            fcup: None,
             remote: Default::default(),
             mrp: None,
             session_group: Default::default(),
@@ -608,7 +705,7 @@ mod tests {
             req.encode(&mut bytes);
             let mut wire = Vec::new();
             match &mut self.channel {
-                Some(ch) => ch.seal(&bytes, &mut wire),
+                Some(ch) => ch.seal(&bytes, &mut wire).unwrap(),
                 None => wire = bytes,
             }
             let mut out = Vec::new();
@@ -1058,7 +1155,7 @@ mod tests {
             .unwrap();
         let mut ch = Channel::new(ControlKeys::controller_data(&shared, seed));
         let mut out = Vec::new();
-        ch.seal(b"ping", &mut out);
+        ch.seal(b"ping", &mut out).unwrap();
         client.write_all(&out).await.unwrap();
         let (mut service, _) = backend.accept().await.unwrap();
         let mut got = [0u8; 4];
@@ -1136,7 +1233,7 @@ mod tests {
         let mut ch = Channel::new(ControlKeys::controller_data(&shared, seed));
         let send = |ch: &mut Channel, messages: &[mrp::wire::Node]| {
             let mut out = Vec::new();
-            ch.seal(&frame::sync(1, messages), &mut out);
+            ch.seal(&frame::sync(1, messages), &mut out).unwrap();
             out
         };
         let info = mrp::messages::envelope(
@@ -1484,6 +1581,15 @@ mod tests {
             second.call("TEARDOWN", "rtsp://x/1", &[], vec![]).status,
             200
         );
+    }
+
+    #[test]
+    fn profile_can_leave_only_the_airplay_service() {
+        let mut ctx = ctx();
+        Arc::get_mut(&mut ctx).unwrap().device.raop = false;
+        let services = ctx.services();
+        assert_eq!(services.len(), 1);
+        assert_eq!(services[0].service_type, mdns::AIRPLAY);
     }
 
     #[test]
@@ -1926,6 +2032,90 @@ mod tests {
         assert_eq!(
             log.0.lock().unwrap().last().map(String::as_str),
             Some("clear")
+        );
+    }
+
+    #[test]
+    fn another_session_cannot_clear_photo() {
+        let log = Arc::new(PhotoLog::default());
+        let mut context = ctx();
+        Arc::get_mut(&mut context).unwrap().photo = Some(crate::photo::Service::new(log.clone()));
+        let mut first = Client::new(context.clone());
+        let mut second = Client::new(context);
+        assert_eq!(
+            first
+                .call(
+                    "PUT",
+                    "/photo",
+                    &[("X-Apple-AssetKey", "A")],
+                    jpeg(100, 100)
+                )
+                .status,
+            200
+        );
+        second.call("POST", "/stop", &[], vec![]);
+        second.call("TEARDOWN", "rtsp://x/1", &[], vec![]);
+        assert_eq!(
+            second
+                .call(
+                    "PUT",
+                    "/photo",
+                    &[
+                        ("X-Apple-AssetKey", "B"),
+                        ("X-Apple-AssetAction", "cacheOnly")
+                    ],
+                    jpeg(10, 10)
+                )
+                .status,
+            403
+        );
+        assert_eq!(
+            second
+                .call(
+                    "PUT",
+                    "/photo",
+                    &[
+                        ("X-Apple-AssetKey", "A"),
+                        ("X-Apple-AssetAction", "displayCached")
+                    ],
+                    vec![]
+                )
+                .status,
+            403
+        );
+        assert_eq!(*log.0.lock().unwrap(), ["display A 100x100"]);
+        first.call("POST", "/stop", &[], vec![]);
+        assert_eq!(
+            log.0.lock().unwrap().last().map(String::as_str),
+            Some("clear")
+        );
+    }
+
+    #[test]
+    fn disconnected_photo_owner_releases_the_profile() {
+        let log = Arc::new(PhotoLog::default());
+        let mut context = ctx();
+        Arc::get_mut(&mut context).unwrap().photo = Some(crate::photo::Service::new(log.clone()));
+        let mut first = Client::new(context.clone());
+        let mut second = Client::new(context);
+        assert_eq!(
+            first
+                .call("PUT", "/photo", &[("X-Apple-AssetKey", "A")], jpeg(10, 10))
+                .status,
+            200
+        );
+        assert_eq!(
+            second
+                .call("PUT", "/photo", &[("X-Apple-AssetKey", "B")], jpeg(10, 10))
+                .status,
+            403
+        );
+        drop(first);
+        assert_eq!(
+            second
+                .call("PUT", "/photo", &[("X-Apple-AssetKey", "B")], jpeg(10, 10))
+                .status,
+            200
         );
     }
 

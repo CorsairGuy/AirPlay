@@ -1,5 +1,7 @@
 # Несколько независимых AirPlay-профилей в одном процессе — 25.11.2026
 
+> Историческая заметка о реализации. Сведения о базе ветки и тестах ниже относятся к моменту написания; текущее состояние — в [STATUS](STATUS.md).
+
 Ветка `feat/multi-profile` от актуального `origin/main` (`847fe38`).
 Задача: API ядра для нескольких экземпляров приёмника со своими именем,
 профилем, identity и настройками; независимый жизненный цикл; тесты двух
@@ -52,7 +54,7 @@ a.stop().await;                                 // b продолжает раб
 - `services/sessions/src/transport.rs`: `accept_loop(..., shutdown:
   watch::Receiver<bool>)`; соединения экземпляра живут в его `JoinSet` и
   закрываются при остановке, не задевая чужие.
-- `bin/airplay/src/sessions/serve.rs`: `Receiver`, `start()`, `stop()`,
+- `runtime/src/lifecycle/receiver.rs`: `Receiver`, `start()`, `stop()`,
   `Drop`; `run()` выражен через них; `Options::time`.
 - `bin/airplay/src/main.rs`: `time: None` в профиле CLI.
 - `bin/airplay/tests/multi_profile.rs`: интеграционный тест.

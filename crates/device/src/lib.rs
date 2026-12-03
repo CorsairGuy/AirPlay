@@ -3,6 +3,9 @@
 
 use plist::{Dictionary, Value};
 
+pub mod profile;
+pub use profile::Profile;
+
 /// Биты поля Features. Названия по публичным описаниям протокола
 /// (openairplay, shairport-sync); значения части битов Apple не раскрывает.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -11,6 +14,8 @@ pub struct Features(pub u64);
 impl Features {
     pub const VIDEO: u64 = 1 << 0;
     pub const PHOTO: u64 = 1 << 1;
+    /// HLS video (UxPlay sets this together with VIDEO for `-hls`).
+    pub const HLS: u64 = 1 << 4;
     pub const SCREEN: u64 = 1 << 7;
     pub const AUDIO: u64 = 1 << 9;
     pub const AUDIO_REDUNDANT: u64 = 1 << 11;
@@ -98,6 +103,8 @@ pub struct DeviceInfo {
     pub group: Option<String>,
     /// `pgid`: случайный UUID на запуск, как у shairport-sync.
     pub pgid: String,
+    /// Объявлять `_raop._tcp`; профиль может оставить только `_airplay._tcp`.
+    pub raop: bool,
 }
 
 /// Экран, который предлагаем отправителю. Набор полей — как в `displays`
@@ -265,7 +272,13 @@ impl DeviceInfo {
             Value::Integer(1649282383872u64.into()),
         );
         d.insert("supportedFormats".into(), formats.into());
-        d.insert("txtAirPlay".into(), Value::Data(self.txt_airplay_record()));
+        // CONTROL-OFF: у экранного приёмника iOS после подключения
+        // переклассифицирует устройство в колонку, если в /info есть
+        // TXT-запись shairport-sync. Для ТВ её не отдаём; звуковым
+        // профилям поле не меняет тип устройства и остаётся.
+        if self.features.0 & Features::SCREEN == 0 {
+            d.insert("txtAirPlay".into(), Value::Data(self.txt_airplay_record()));
+        }
         d.insert("volumeControlType".into(), Value::Integer(3.into()));
         d.insert("vv".into(), Value::Integer(2.into()));
         if let Some(display) = self.display {
@@ -403,6 +416,7 @@ mod tests {
             enclosure_color: None,
             group: None,
             pgid: "00000000-0000-4000-8000-000000000000".into(),
+            raop: true,
         }
     }
 
@@ -443,6 +457,17 @@ mod tests {
         assert_eq!(d["volumeControlType"].as_signed_integer(), Some(3));
         let txt = d["txtAirPlay"].as_data().unwrap();
         assert!(txt.windows(5).any(|w| w == b"igl=1"));
+    }
+
+    #[test]
+    fn screen_info_omits_the_shairport_txt_blob() {
+        // CONTROL-OFF: с TXT-записью iPhone после подключения показывал
+        // колонку вместо телевизора. Экранный профиль её не отдаёт.
+        let mut dev = info();
+        dev.features = Features(Features::AUDIO_RECEIVER.0 | Features::SCREEN);
+        dev.display = Some(Display::default());
+        let v = Value::from_reader(std::io::Cursor::new(dev.info_plist())).unwrap();
+        assert!(!v.as_dictionary().unwrap().contains_key("txtAirPlay"));
     }
 
     #[test]

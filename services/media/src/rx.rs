@@ -12,7 +12,6 @@ pub use mirror;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-#[cfg(feature = "hls")]
 use std::time::Duration;
 
 use audio_stream::{Stream, StreamKey};
@@ -31,7 +30,7 @@ use tracing::{debug, info, warn};
 use crate::control::{self, BPLIST, Command, MrpService, OCTETS, Remote};
 use crate::events::{Events, Metadata, NoEvents, Progress};
 #[cfg(feature = "hls")]
-use crate::hls::HlsOptions;
+use crate::hls::{Action, ExternalPlayback, Fcup, HlsOptions};
 use crate::raop::Raop;
 
 /// Сколько байт отправитель может прислать вперёд в буферизованном потоке:
@@ -68,6 +67,9 @@ pub struct MediaContext {
     /// URL-cast output; only configured by hosts with a video renderer.
     #[cfg(feature = "hls")]
     pub hls: Option<HlsOptions>,
+    /// FCUP playlists shared by every connection of the receiver.
+    #[cfg(feature = "hls")]
+    pub fcup: Option<Arc<Fcup>>,
     /// Команды отправителю через канал событий.
     pub remote: Remote,
     /// Кто разбирает канал потока 130; `None` — только регистрация.
@@ -122,6 +124,17 @@ impl Player {
             volume_db: Mutex::new(0.0),
             next_id: AtomicU64::new(1),
             reported_owner: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    /// Громкость AirPlay долей 0.0-1.0: внешний плеер владеет своим
+    /// звуковым выходом, поэтому ему передаётся не дБ, а усиление.
+    pub fn volume_unit(&self) -> f32 {
+        let db = *self.volume_db.lock().unwrap_or_else(|e| e.into_inner());
+        if db <= -100.0 {
+            0.0
+        } else {
+            10f32.powf(db.clamp(-30.0, 0.0) / 20.0)
         }
     }
 
@@ -292,7 +305,17 @@ pub struct Media {
     #[cfg(feature = "hls")]
     hls: Option<HlsOptions>,
     #[cfg(feature = "hls")]
+    fcup: Option<Arc<Fcup>>,
+    #[cfg(feature = "hls")]
     hls_playback: Option<Arc<hls::Playback>>,
+    /// External ffplay/GStreamer playback, when configured.
+    #[cfg(feature = "hls")]
+    hls_external: Option<ExternalPlayback>,
+    /// The FairPlay refusal card. It is not playback: the sender tears the
+    /// session down right after the 415, and that teardown must not close the
+    /// card, so it lives outside `hls_external` and dismisses itself.
+    #[cfg(feature = "hls")]
+    hls_notice: Option<ExternalPlayback>,
     /// Playlist and start position waiting for `/rate` in the AirPlay 2 flow.
     #[cfg(feature = "hls")]
     pending_hls: Option<(hls::Url, Duration)>,
@@ -302,8 +325,12 @@ pub struct Media {
     hls_v2_setup: bool,
     #[cfg(feature = "hls")]
     hls_v2_recorded: bool,
+    /// Текущая скорость HLS: 1.0 играет, 0.0 пауза. Идёт в `/playback-info`.
+    #[cfg(feature = "hls")]
+    hls_rate: f64,
     /// Classic AirPlay 1: формат из ANNOUNCE и UDP-порты SETUP.
     raop: Raop,
+    now_playing_duration: Mutex<Option<Duration>>,
 }
 
 impl Media {
@@ -339,7 +366,13 @@ impl Media {
             #[cfg(feature = "hls")]
             hls: ctx.hls.clone(),
             #[cfg(feature = "hls")]
+            fcup: ctx.fcup.clone(),
+            #[cfg(feature = "hls")]
             hls_playback: None,
+            #[cfg(feature = "hls")]
+            hls_external: None,
+            #[cfg(feature = "hls")]
+            hls_notice: None,
             #[cfg(feature = "hls")]
             pending_hls: None,
             #[cfg(feature = "hls")]
@@ -348,7 +381,10 @@ impl Media {
             hls_v2_setup: false,
             #[cfg(feature = "hls")]
             hls_v2_recorded: false,
+            #[cfg(feature = "hls")]
+            hls_rate: 0.0,
             raop: Raop::default(),
+            now_playing_duration: Mutex::new(None),
         }
     }
 
@@ -372,11 +408,25 @@ impl Media {
                     Response::to(req, 400)
                 }
             },
+            ("POST", "/fp-setup2") => {
+                // FairPlay Streaming v2 is a refusal, not a fake
+                // handshake: 421 tells the client this variant is not
+                // handled and it continues with unprotected HLS. 501
+                // made the iPhone tear the whole connection down.
+                let mut resp = Response::to(req, 421);
+                resp.headers
+                    .insert("Content-Type", "application/x-apple-binary-plist");
+                resp
+            }
             ("ANNOUNCE", _) => self.raop.announce(req),
             ("SETUP", _) => {
                 #[cfg(feature = "hls")]
                 {
                     self.cast_v2 = true;
+                    // SETUP уже был: видео-ветка не должна требовать именно
+                    // NTP-порт. iPhone 550.10 присылает SETUP с PTP, и старый
+                    // гейт `hls_v2_setup` оставался false, отдавая 409 на /play.
+                    self.hls_v2_setup = true;
                 }
                 self.setup(req)
             }
@@ -398,11 +448,12 @@ impl Media {
                 ok()
             }
             ("FLUSH", _) => {
-                // Classic FLUSH: отправитель перемотал или сменил трек.
-                if req.headers.get("RTP-Info").is_some() {
-                    self.player.with(self.id, |s| s.playout().clear());
-                    debug!("FLUSH AirPlay 1: буфер очищен");
-                }
+                let boundary = req.headers.get("RTP-Info").and_then(classic_flush_boundary);
+                self.player.with(self.id, |s| match boundary {
+                    Some(timestamp) => s.playout().flush_classic(timestamp),
+                    None => s.playout().clear(),
+                });
+                debug!(?boundary, "FLUSH AirPlay 1");
                 ok()
             }
             ("SETPEERS", _) | ("SETPEERSX", _) => {
@@ -434,6 +485,10 @@ impl Media {
             ("TEARDOWN", _) => {
                 #[cfg(feature = "hls")]
                 self.stop_hls();
+                #[cfg(feature = "hls")]
+                if let Some(fcup) = &self.fcup {
+                    fcup.stop();
+                }
                 let streams_only = plist_dict(&req.body).is_some_and(|d| d.contains_key("streams"));
                 self.raop.reset();
                 self.player.release(self.id);
@@ -457,21 +512,36 @@ impl Media {
                 info!("TEARDOWN");
                 ok()
             }
-            ("POST", "/command") => {
-                self.sender_command(req);
-                ok()
-            }
+            ("POST", "/command") => self.sender_command(req),
             #[cfg(feature = "hls")]
             ("POST", "/play") => self.hls_play(req),
+            #[cfg(feature = "hls")]
+            ("POST", "/action") => self.hls_action(req),
             #[cfg(feature = "hls")]
             ("POST", "/rate") => self.hls_rate(req),
             #[cfg(feature = "hls")]
             ("POST", "/stop") => {
                 self.stop_hls();
+                #[cfg(feature = "hls")]
+                if let Some(fcup) = &self.fcup {
+                    fcup.stop();
+                }
                 ok()
             }
             #[cfg(feature = "hls")]
             ("POST", "/scrub") => self.hls_scrub(req),
+            #[cfg(feature = "hls")]
+            ("GET", "/scrub") => self.hls_scrub_info(req),
+            #[cfg(feature = "hls")]
+            ("GET", path) if path.ends_with(".m3u8") => self.hls_playlist(req),
+            #[cfg(feature = "hls")]
+            ("GET", path) if path.starts_with("/seg/") => self.hls_segment(req),
+            #[cfg(feature = "hls")]
+            ("GET", "/playback-info") => self.playback_info(req),
+            #[cfg(feature = "hls")]
+            ("PUT", "/setProperty") => self.set_property(req),
+            #[cfg(feature = "hls")]
+            ("POST" | "GET", "/getProperty") => self.get_property(req),
             ("POST", "/feedback") | ("POST", "/audioMode") => ok(),
             _ => return None,
         })
@@ -482,71 +552,254 @@ impl Media {
         let Some(options) = self.hls.clone() else {
             return Response::to(req, 501);
         };
-        if req.body.len() > 64 * 1024
-            || !req
-                .headers
-                .get("Content-Type")
-                .is_some_and(|value| value.to_ascii_lowercase().contains("apple-binary-plist"))
-            || req
-                .headers
-                .get("X-Apple-Session-ID")
-                .is_none_or(str::is_empty)
-        {
-            return Response::to(req, 400);
-        }
-        let Some(body) = plist_dict(&req.body) else {
-            return Response::to(req, 400);
-        };
-        let Some(uuid) = body.get("uuid").and_then(Value::as_string) else {
-            return Response::to(req, 400);
-        };
-        if uuid.is_empty() {
-            return Response::to(req, 400);
-        }
-        if body.get("clientProcName").and_then(Value::as_string) != Some("YouTube") {
-            return Response::to(req, 415);
-        }
-        let start = match body.get("Start-Position-Seconds") {
-            None => 0.0,
-            Some(value) => {
-                let Some(start) = value
-                    .as_real()
-                    .or_else(|| value.as_signed_integer().map(|number| number as f64))
-                    .or_else(|| value.as_unsigned_integer().map(|number| number as f64))
-                else {
-                    return Response::to(req, 400);
-                };
-                start
+        let (location, start) = match parse_play_request(req) {
+            Ok(play) => play,
+            Err(status) => {
+                debug!(
+                    status,
+                    content_type = req.headers.get("Content-Type").unwrap_or(""),
+                    body_len = req.body.len(),
+                    header_location = req.headers.get("Content-Location").is_some(),
+                    "HLS /play отклонён"
+                );
+                return Response::to(req, status);
             }
         };
-        if !start.is_finite() || start < 0.0 {
-            return Response::to(req, 400);
+        let redacted = location.split('?').next().unwrap_or(&location);
+        if location.starts_with("skd://") {
+            warn!(location = redacted, "FairPlay DRM (skd://) is not supported");
+            return Response::to(req, 501);
         }
-        let Some(location) = body.get("Content-Location").and_then(Value::as_string) else {
-            return Response::to(req, 400);
-        };
-        let url = match hls::Url::parse(location) {
+        info!(location = redacted, start, "HLS /play Content-Location");
+        // YouTube exposes its playlist only through the reverse channel
+        // and names it with an opaque scheme; Kinopoisk and browsers send
+        // a direct http(s) URL that the player fetches itself.
+        if !location.starts_with("http://") && !location.starts_with("https://") {
+            return self.hls_fcup_play(req, location, start);
+        }
+        let scheme = location.split("://").next().unwrap_or("");
+        let url = match hls::Url::parse(&location) {
             Ok(url) => url,
             Err(error) => {
-                warn!("HLS Content-Location: {error}");
+                warn!(scheme, "HLS Content-Location: {error}");
                 return Response::to(req, 415);
             }
         };
-
-        if self.cast_v2 {
-            if !self.hls_v2_setup || !self.hls_v2_recorded {
-                return Response::to(req, 409);
-            }
-            self.stop_hls();
-            self.pending_hls = Some((url, Duration::from_secs_f64(start)));
-            return Response::to(req, 200);
-        }
-        self.start_hls(req, options, url, Duration::from_secs_f64(start))
+        debug!(scheme, start, "HLS /play");
+        // UxPlay starts a video cast in /play; waiting for /rate left video
+        // senders that never send it on a connection with no SETUP stuck.
+        self.start_hls(
+            req,
+            options,
+            url,
+            Duration::from_secs_f64(start),
+            false,
+        )
     }
 
     /// `POST /rate?value=RATE`: `1.0` starts a pending AirPlay 2 playback or
     /// resumes a paused one, `0.0` pauses. Other rates are not implemented and
     /// are refused instead of being reported as supported.
+    /// `POST /play` with a sender-side HLS URL (`mlhls://...`): ask the
+    /// reverse channel for the playlists and answer immediately.
+    #[cfg(feature = "hls")]
+    fn hls_fcup_play(&mut self, req: &Request, location: String, start: f64) -> Response {
+        if !location.contains("/master.m3u8") {
+            debug!(%location, "HLS /play: sender-side URL is not a master playlist");
+            return Response::to(req, 415);
+        }
+        let Some(fcup) = self.fcup.clone() else {
+            return Response::to(req, 501);
+        };
+        let Some(session_id) = req
+            .headers
+            .get("X-Apple-Session-ID")
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+        else {
+            warn!("HLS FCUP: /play без X-Apple-Session-ID");
+            return Response::to(req, 400);
+        };
+        self.stop_hls();
+        // A new item replaces the refusal card from the previous one.
+        self.hls_notice = None;
+        if !fcup.begin(&location, start, session_id) {
+            return Response::to(req, 400);
+        }
+        // Open the TV window now, before the exchange: waiting for the
+        // sender's playlists left the screen dark for a second or more. The
+        // player shows the AirPlay mark and retries until `pump` serves the
+        // master (`Action::Start`).
+        if let Some(external) = self.hls.as_ref().and_then(|options| options.external.clone()) {
+            match ExternalPlayback::spawn_waiting(
+                external,
+                &fcup.master_url(),
+                Duration::from_secs_f64(start),
+            ) {
+                Ok(mut player) => {
+                    player.set_volume(self.player.volume_unit());
+                    self.hls_external = Some(player);
+                }
+                Err(error) => warn!("HLS external player: {error}"),
+            }
+        }
+        let redacted = location.split('?').next().unwrap_or(&location);
+        info!(location = redacted, start, "HLS FCUP: запрошен master playlist");
+        Response::to(req, 200)
+    }
+
+    /// `POST /action`: the sender's answer to an FCUP `POST /event`.
+    #[cfg(feature = "hls")]
+    fn hls_action(&mut self, req: &Request) -> Response {
+        let Some(fcup) = self.fcup.clone() else {
+            return Response::to(req, 501);
+        };
+        match fcup.action(&req.body) {
+            Action::Sent | Action::Ignored => Response::to(req, 200),
+            Action::Start { url, position } => {
+                let Some(options) = self.hls.clone() else {
+                    return Response::to(req, 501);
+                };
+                // The window was opened in `hls_fcup_play` and the player is
+                // already retrying for this master; a second process would
+                // close and reopen the picture. The refused DRM case still
+                // goes through `start_hls` so it can show its notice.
+                let drm = self.fcup.as_ref().is_some_and(|fcup| fcup.drm());
+                if !drm && self.hls_external.is_some() {
+                    debug!(url = %url, position, "HLS external playback (window ready)");
+                    self.hls_rate = 1.0;
+                    return Response::to(req, 200);
+                }
+                let url = match hls::Url::parse(&url) {
+                    Ok(url) => url,
+                    Err(error) => {
+                        warn!("HLS FCUP: локальный master: {error}");
+                        return Response::to(req, 500);
+                    }
+                };
+                self.start_hls(req, options, url, Duration::from_secs_f64(position), true)
+            }
+            Action::Refused => {
+                // Decided here, not at the end of the exchange: the sender
+                // stops as soon as it sees the 415.
+                warn!("HLS: FairPlay DRM is not supported; playback refused");
+                if let Some(external) = self.hls.as_ref().and_then(|options| options.external.clone()) {
+                    self.stop_hls();
+                    self.show_drm_notice(&external);
+                }
+                Response::to(req, 415)
+            }
+            Action::NoReverse => {
+                warn!("HLS FCUP: обратный канал не открыт");
+                Response::to(req, 503)
+            }
+            Action::Invalid => Response::to(req, 400),
+        }
+    }
+
+    /// `GET /master.m3u8` and media playlists for the local HLS reader.
+    #[cfg(feature = "hls")]
+    fn hls_playlist(&self, req: &Request) -> Response {
+        let path = req.path();
+        // The master is stored as soon as the sender's answer arrives, while
+        // the variant playlists it names are still being fetched over FCUP.
+        // Answering before the exchange is complete ends the cast: a master
+        // naming not-yet-fetched variants is a fatal "Invalid manifest" for
+        // hlsdemux2 (YouTube casts died this way), and a 404 makes the
+        // player tear its pipeline down and retry. Wait for the exchange in
+        // the request instead of failing it.
+        // The wait below polls the FCUP state, but it runs on the session
+        // thread that also has to process `POST /action`. Holding that thread
+        // for the whole budget starved a slow sender's answer: the player's
+        // first request waited 10 s, the answer could not be handled, and the
+        // next request waited another 10 s (Kinopoisk). An external player
+        // retries a 404 by itself, so it must never block the exchange here.
+        if path == "/master.m3u8" && self.hls_external.is_none() {
+            // Wait for the FCUP exchange: a master naming a playlist that has
+            // not arrived yet is fatal for hlsdemux2. The audio deadline is
+            // pumped here as well, so a rendition the sender never answers
+            // cannot hold the whole exchange.
+            let budget = if path == "/master.m3u8" { 10 } else { 2 };
+            let deadline = std::time::Instant::now() + Duration::from_secs(budget);
+            while let Some(fcup) = self.fcup.as_ref() {
+                fcup.expire_audio();
+                // The master waits for the whole exchange; a media playlist
+                // only for its own answer, so a race over the audio rendition
+                // does not turn into a fatal 404 for the player.
+                let waiting = if path == "/master.m3u8" {
+                    fcup.pending()
+                } else {
+                    fcup.awaited(path)
+                };
+                if !waiting || std::time::Instant::now() >= deadline {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+        // The master is served without the playlists that are still missing:
+        // whatever is ready plays, and no variant can answer 404.
+        let stored = self.fcup.as_ref().and_then(|fcup| {
+            if path == "/master.m3u8" {
+                fcup.ready_master()
+            } else {
+                fcup.playlist(path)
+            }
+        });
+        match stored {
+            Some(body) => {
+                let body = if path == "/master.m3u8" {
+                    // A master without any variant is immediately fatal for
+                    // hlsdemux2 ("Could not determine type of stream"), while
+                    // a 404 makes the waiting player retry and gives a slow
+                    // sender time to answer. Never serve an empty master.
+                    let text = String::from_utf8_lossy(&body).into_owned();
+                    let variants = text.matches("#EXT-X-STREAM-INF:").count();
+                    if variants == 0 {
+                        tracing::warn!(target: "hls::playlist", path, "master has no variant yet");
+                        return Response::to(req, 404);
+                    }
+                    let _ = std::fs::write(
+                        std::env::temp_dir().join("dexp-master.m3u8"),
+                        &body,
+                    );
+                    tracing::info!(target: "hls::playlist", path, variants, "master served");
+                    body
+                } else {
+                    self.fcup
+                        .as_ref()
+                        .map(|fcup| fcup.prepare_playlist(&body))
+                        .unwrap_or(body)
+                };
+                let body = String::from_utf8_lossy(&body)
+                    .replace("http://localhost:", "http://127.0.0.1:")
+                    .into_bytes();
+                if path != "/master.m3u8" {
+                    let _ = std::fs::write(
+                        std::env::temp_dir().join("dexp-media.m3u8"),
+                        &body,
+                    );
+                }
+                tracing::info!(target: "hls::playlist", path, len = body.len(), "playlist served");
+                Response::to(req, 200).with_body("application/x-mpegURL; charset=utf-8", body)
+            }
+            None => {
+                tracing::warn!(target: "hls::playlist", path, "playlist missing");
+                Response::to(req, 404)
+            }
+        }
+    }
+
+    #[cfg(feature = "hls")]
+    fn hls_segment(&mut self, req: &Request) -> Response {
+        let Some(url) = self.fcup.as_ref().and_then(|fcup| fcup.segment(req.path())) else {
+            return Response::to(req, 404);
+        };
+        let mut response = Response::to(req, 302);
+        response.headers.insert("Location", url);
+        response
+    }
+
     #[cfg(feature = "hls")]
     fn hls_rate(&mut self, req: &Request) -> Response {
         let rate = req
@@ -563,17 +816,54 @@ impl Media {
         if rate != 0.0 && rate != 1.0 {
             return Response::to(req, 501);
         }
-        if rate == 1.0 && self.pending_hls.is_some() {
-            if !self.cast_v2 || !self.hls_v2_setup || !self.hls_v2_recorded {
+        if self.fcup.as_ref().is_some_and(|fcup| fcup.pending()) {
+            // The playlist exchange is still running: /rate only records
+            // the intent, playback starts once all playlists arrived.
+            self.hls_rate = rate;
+            return Response::to(req, 200);
+        }
+        if rate == 0.0 {
+            if self.pending_hls.is_some() {
+                self.hls_rate = 0.0;
+                return Response::to(req, 200);
+            }
+            if let Some(external) = self.hls_external.as_mut() {
+                if external.finished() {
+                    return Response::to(req, 409);
+                }
+                debug!("HLS external pause");
+                external.pause();
+                self.hls_rate = 0.0;
+                return Response::to(req, 200);
+            }
+            let Some(playback) = self.hls_playback.as_ref() else {
+                return Response::to(req, 409);
+            };
+            if playback.finished() {
                 return Response::to(req, 409);
             }
+            debug!("HLS pause");
+            playback.pause();
+            self.hls_rate = 0.0;
+            return Response::to(req, 200);
+        }
+        if self.pending_hls.is_some() {
             let Some((url, position)) = self.pending_hls.take() else {
                 return Response::to(req, 409);
             };
             let Some(options) = self.hls.clone() else {
                 return Response::to(req, 501);
             };
-            return self.start_hls(req, options, url, position);
+            return self.start_hls(req, options, url, position, false);
+        }
+        if let Some(external) = self.hls_external.as_mut() {
+            if external.finished() {
+                return Response::to(req, 409);
+            }
+            debug!("HLS external resume");
+            external.resume();
+            self.hls_rate = 1.0;
+            return Response::to(req, 200);
         }
         let Some(playback) = self.hls_playback.as_ref() else {
             return Response::to(req, 409);
@@ -581,14 +871,112 @@ impl Media {
         if playback.finished() {
             return Response::to(req, 409);
         }
-        if rate == 0.0 {
-            debug!("HLS pause");
-            playback.pause();
-        } else {
-            debug!("HLS resume");
-            playback.resume();
-        }
+        debug!("HLS resume");
+        playback.resume();
+        self.hls_rate = 1.0;
         Response::to(req, 200)
+    }
+
+    /// `GET /playback-info`: состояние, которое опрашивает отправитель.
+    /// Значения берутся из работающего HLS; при его отсутствии `readyToPlay`
+    /// остаётся false, а не изображается успех.
+    #[cfg(feature = "hls")]
+    fn playback_info(&mut self, req: &Request) -> Response {
+        // The sender polls this every second while loading: a good place to
+        // notice that it never answered the audio playlist and continue
+        // with video alone.
+        if let Some(fcup) = &self.fcup {
+            fcup.expire_audio();
+        }
+        let (duration, position, rate, ready) = match &self.hls_external {
+            Some(external) => (
+                external.duration().map(|d| d.as_secs_f64()).unwrap_or(0.0),
+                external.position().as_secs_f64(),
+                if external.paused() { 0.0 } else { self.hls_rate },
+                !external.finished(),
+            ),
+            None => match &self.hls_playback {
+                Some(playback) => (
+                    playback.duration().map(|d| d.as_secs_f64()).unwrap_or(0.0),
+                    playback.position().as_secs_f64(),
+                    self.hls_rate,
+                    !playback.finished(),
+                ),
+                None => (
+                    0.0,
+                    self.pending_hls
+                        .as_ref()
+                        .map(|(_, position)| position.as_secs_f64())
+                        .unwrap_or(0.0),
+                    0.0,
+                    false,
+                ),
+            },
+        };
+        let position = if duration > 0.0 {
+            position.min(duration)
+        } else {
+            position
+        };
+        debug!(duration, position, rate, ready, "HLS playback-info");
+        Response::to(req, 200).with_body(
+            "text/x-apple-plist+xml",
+            playback_info_xml(duration, position, rate, ready),
+        )
+    }
+
+    /// `PUT /setProperty?NAME`: UxPlay accepts every property with an empty
+    /// 200. A binary plist here made the iPhone close the HLS channel right
+    /// after `isInterestedInDateRange`, before `/reverse` and `/play`.
+    #[cfg(feature = "hls")]
+    fn set_property(&mut self, req: &Request) -> Response {
+        let property = req
+            .uri
+            .split_once('?')
+            .map(|(_, query)| query)
+            .unwrap_or("");
+        debug!(property, "HLS setProperty");
+        Response::to(req, 200)
+    }
+
+    /// `GET|POST /getProperty?NAME`: журналы воспроизведения. Пустой список —
+    /// подтверждённое состояние: записей нет, а не «запрос не поддержан».
+    #[cfg(feature = "hls")]
+    fn get_property(&mut self, req: &Request) -> Response {
+        let mut body = error_plist();
+        body.insert("value".into(), Value::Array(Vec::new()));
+        Response::to(req, 200).with_body(BPLIST, write_plist(body))
+    }
+
+    /// `GET /scrub`: текущая позиция и длительность в `text/parameters`.
+    #[cfg(feature = "hls")]
+    fn hls_scrub_info(&mut self, req: &Request) -> Response {
+        let (duration, position) = match &self.hls_external {
+            Some(external) => (
+                external.duration().map(|d| d.as_secs_f64()).unwrap_or(0.0),
+                external.position().as_secs_f64(),
+            ),
+            None => match &self.hls_playback {
+                Some(playback) => (
+                    playback.duration().map(|d| d.as_secs_f64()).unwrap_or(0.0),
+                    playback.position().as_secs_f64(),
+                ),
+                None => (
+                    0.0,
+                    self.pending_hls
+                        .as_ref()
+                        .map(|(_, position)| position.as_secs_f64())
+                        .unwrap_or(0.0),
+                ),
+            },
+        };
+        let position = if duration > 0.0 {
+        position.min(duration)
+    } else {
+        position
+    };
+    let body = format!("duration: {duration:.6}\nposition: {position:.6}\n");
+        Response::to(req, 200).with_body("text/parameters", body.into_bytes())
     }
 
     /// `POST /scrub?position=SECONDS`: restart at the playlist segment that
@@ -596,12 +984,6 @@ impl Media {
     /// frame-accurate seek is not offered.
     #[cfg(feature = "hls")]
     fn hls_scrub(&mut self, req: &Request) -> Response {
-        let Some(playback) = self.hls_playback.as_ref() else {
-            return Response::to(req, 409);
-        };
-        if playback.finished() {
-            return Response::to(req, 409);
-        }
         let position = req
             .uri
             .split_once('?')
@@ -610,10 +992,32 @@ impl Media {
             .flat_map(|query| query.split('&'))
             .find_map(|item| item.strip_prefix("position="))
             .and_then(|value| value.parse::<f64>().ok())
-            .filter(|value| value.is_finite() && *value >= 0.0);
+            .filter(|value| value.is_finite());
         let Some(position) = position else {
             return Response::to(req, 400);
         };
+        if position < 0.0 {
+            // The sender probes the receiver's state with a negative position
+            // while it synchronises the scrubber; there is nothing to seek to.
+            debug!(position, "HLS scrub ignored");
+            return Response::to(req, 200);
+        }
+        if let Some(external) = self.hls_external.as_mut() {
+            if external.finished() {
+                return Response::to(req, 409);
+            }
+            if !external.seek(Duration::from_secs_f64(position)) {
+                return Response::to(req, 416);
+            }
+            info!(position, "HLS external scrub");
+            return Response::to(req, 200);
+        }
+        let Some(playback) = self.hls_playback.as_ref() else {
+            return Response::to(req, 409);
+        };
+        if playback.finished() {
+            return Response::to(req, 409);
+        }
         if !playback.seek(Duration::from_secs_f64(position)) {
             return Response::to(req, 416);
         }
@@ -628,8 +1032,42 @@ impl Media {
         options: HlsOptions,
         url: hls::Url,
         position: Duration,
+        local: bool,
     ) -> Response {
-        let fetcher = match hls::Fetcher::new() {
+        self.hls_notice = None;
+        if self.fcup.as_ref().is_some_and(|fcup| fcup.drm()) {
+            // FairPlay needs Apple's key exchange and a licensed receiver;
+            // no local player can decrypt SAMPLE-AES. Refuse the item, and
+            // show the reason on the TV instead of leaving a black screen.
+            warn!("HLS: FairPlay DRM is not supported; playback refused");
+            if let Some(external) = options.external.clone() {
+                self.stop_hls();
+                self.show_drm_notice(&external);
+            }
+            return Response::to(req, 415);
+        }
+        if let Some(external) = options.external.clone() {
+            self.stop_hls();
+            return match ExternalPlayback::spawn(external, url.as_str(), position) {
+                Ok(mut player) => {
+                    player.set_volume(self.player.volume_unit());
+                    info!(position = %position.as_secs_f64(), local, "HLS external playback");
+                    self.hls_external = Some(player);
+                    self.hls_rate = 1.0;
+                    Response::to(req, 200)
+                }
+                Err(error) => {
+                    warn!("HLS external player: {error}");
+                    Response::to(req, 500)
+                }
+            };
+        }
+        let fetcher = if local {
+            hls::Fetcher::for_local()
+        } else {
+            hls::Fetcher::new()
+        };
+        let fetcher = match fetcher {
             Ok(fetcher) => fetcher,
             Err(error) => {
                 warn!("HLS client: {error}");
@@ -648,38 +1086,91 @@ impl Media {
             },
             position,
         );
-        info!(position = %position.as_secs_f64(), "HLS playback");
+        info!(position = %position.as_secs_f64(), local, "HLS playback");
         self.hls_playback = Some(Arc::new(playback));
+        self.hls_rate = 1.0;
         Response::to(req, 200)
+    }
+
+    /// Replaces any previous card first, so two refusals cannot stack windows.
+    #[cfg(feature = "hls")]
+    fn show_drm_notice(&mut self, external: &crate::hls::ExternalOptions) {
+        self.hls_notice = None;
+        match ExternalPlayback::spawn(external.clone(), "--notice=drm", Duration::ZERO) {
+            Ok(notice) => self.hls_notice = Some(notice),
+            Err(error) => warn!("HLS: cannot show the DRM notice: {error}"),
+        }
     }
 
     #[cfg(feature = "hls")]
     fn stop_hls(&mut self) {
         self.pending_hls = None;
+        self.hls_rate = 0.0;
+        if let Some(mut external) = self.hls_external.take() {
+            external.stop();
+        }
         if let Some(playback) = self.hls_playback.take() {
             playback.stop();
         }
     }
 
-    fn sender_command(&self, req: &Request) {
+    fn sender_command(&self, req: &Request) -> Response {
+        let ok = || Response::to(req, 200);
         let Some(command) = plist_dict(&req.body) else {
-            return;
+            // `/command` — всегда plist. Пустое тело не наказываем, битое — 400.
+            return if req.body.is_empty() {
+                ok()
+            } else {
+                Response::to(req, 400)
+            };
         };
         let kind = command.get("type").and_then(Value::as_string).unwrap_or("");
         debug!(kind, "sender command");
-        if kind != "updateMRPlaybackState" || self.rc_only {
-            return;
+        if self.rc_only {
+            return ok();
         }
-        let state = command
-            .get("params")
-            .and_then(Value::as_dictionary)
-            .and_then(|p| uint(p, "mrPlaybackState"));
-        match state {
-            Some(1) => self.player.report_state(self.id, true),
-            Some(2..=4) => self.player.report_state(self.id, false),
-            _ => return,
+        if kind == "updateMRNowPlayingInfo" {
+            let mut previous = self
+                .now_playing_duration
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let Some(now) = parse_now_playing(&command, *previous) else {
+                // Конверт `npi-text` обязателен: отправитель, который его не
+                // прислал, должен узнать об этом кодом 400, а не считать,
+                // что метаданные приняты (music-assistant/airplay-cli, §8).
+                debug!("now-playing: конверт npi-text не разобран");
+                return Response::to(req, 400);
+            };
+            if now.replace || now.metadata.duration.is_some() {
+                *previous = now.metadata.duration;
+            }
+            drop(previous);
+            debug!(?now.metadata, "now-playing через POST /command");
+            let events = &self.player.events;
+            if now.metadata != Metadata::default() {
+                events.metadata(&now.metadata);
+            }
+            if let Some(progress) = now.progress {
+                events.progress(progress);
+            }
+            if let Some((mime, data)) = now.artwork {
+                events.artwork(&mime, &data);
+            }
+            return ok();
         }
-        debug!(?state, "sender playback state");
+        if kind == "updateMRPlaybackState" {
+            let state = command
+                .get("params")
+                .and_then(Value::as_dictionary)
+                .and_then(|p| uint(p, "mrPlaybackState"));
+            match state {
+                Some(1) => self.player.report_state(self.id, true),
+                Some(2..=4) => self.player.report_state(self.id, false),
+                _ => return ok(),
+            }
+            debug!(?state, "sender playback state");
+        }
+        ok()
     }
 
     fn setup(&mut self, req: &Request) -> Response {
@@ -709,7 +1200,7 @@ impl Media {
         if !self.player.available(self.id) {
             return Response::to(req, 409);
         }
-        match self.raop.setup(req, self.player.audio.clone()) {
+        match self.raop.setup(req, self.player.audio.clone(), self.remote) {
             Ok((resp, stream)) => {
                 self.anchor = None;
                 if self.player.replace(self.id, stream) {
@@ -971,7 +1462,9 @@ impl Media {
                         cseq += 1;
                         let req = control::command_request(control::command_body(command), cseq);
                         let mut wire = Vec::new();
-                        channel.seal(&req, &mut wire);
+                        if channel.seal(&req, &mut wire).is_err() {
+                            break;
+                        }
                         if conn.write_all(&wire).await.is_err() {
                             break;
                         }
@@ -1008,6 +1501,10 @@ impl Media {
                 #[cfg(not(feature = "mirroring"))]
                 110 => return Err("mirroring is disabled in this build".into()),
                 96 | 103 => {
+                    let key_len = s.get("shk").and_then(Value::as_data).map(|key| key.len());
+                    if key_len != Some(32) {
+                        tracing::warn!(kind, fields = ?s.keys().collect::<Vec<_>>(), ?key_len, "audio SETUP with absent or invalid stream key");
+                    }
                     let shk: [u8; 32] = s
                         .get("shk")
                         .and_then(Value::as_data)
@@ -1181,6 +1678,10 @@ impl Media {
             {
                 info!(db, "громкость");
                 self.player.set_volume(self.id, db);
+                #[cfg(feature = "hls")]
+                if let Some(external) = self.hls_external.as_mut() {
+                    external.set_volume(self.player.volume_unit());
+                }
                 events.volume(db);
             } else if let Some(p) = line.strip_prefix("progress:").and_then(Progress::parse) {
                 events.progress(p);
@@ -1225,42 +1726,25 @@ async fn next_command(
 }
 
 fn realtime_format(s: &Dictionary) -> Result<Format, String> {
-    let sample_rate = sample_rate(s)?;
-    let frames = uint(s, "spf").unwrap_or(352);
-    // `frames_per_packet` участвует в арифметике меток: 0 — это цикл без
-    // продвижения курсора, гигантское значение — переполнение.
-    if !(1..=8192).contains(&frames) {
-        return Err(format!("недопустимый размер пакета spf={frames}"));
+    let advertisement = codec::matrix::Advertisement::from_fields(
+        uint(s, "ct"),
+        uint(s, "ss"),
+        uint(s, "sr"),
+        uint(s, "spf"),
+    );
+    let mut format =
+        codec::matrix::format(advertisement).map_err(codec::matrix::Rejection::reason)?;
+    let channels = uint(s, "ch").unwrap_or(2);
+    if !matches!(channels, 1 | 2 | 6 | 8) || (matches!(format.codec, Codec::Aac) && channels > 2) {
+        return Err(format!("неподдерживаемое число каналов ch={channels}"));
     }
-    let frames = frames as u32;
-    let bits = uint(s, "ss").unwrap_or(16);
-    if bits > 32 {
-        return Err(format!("недопустимая битность ss={bits}"));
-    }
-    let bits = bits as u8;
-    let codec = match uint(s, "ct").unwrap_or(2) {
-        1 if bits == 16 => Codec::Pcm {
-            frames_per_packet: frames,
-        },
-        1 => return Err(format!("PCM с ss={bits}: ожидается 16 бит")),
-        2 if matches!(bits, 16 | 20 | 24 | 32) => Codec::Alac {
-            bit_depth: bits,
-            frames_per_packet: frames,
-        },
-        2 => return Err(format!("ALAC с ss={bits}")),
-        4 => Codec::Aac,
-        8 => return Err("AAC-ELD пока не поддерживается".into()),
-        other => return Err(format!("неизвестный кодек ct={other}")),
-    };
-    Ok(Format {
-        codec,
-        sample_rate,
-        channels: 2,
-    })
+    format.channels = channels as u8;
+    Ok(format)
 }
 
 /// Частота дискретизации из SETUP: ноль или абсурдное значение дали бы
 /// деление на ноль в планировщике вывода.
+#[cfg(feature = "mirroring")]
 fn sample_rate(s: &Dictionary) -> Result<u32, String> {
     let rate = uint(s, "sr").unwrap_or(44_100);
     if !(8_000..=384_000).contains(&rate) {
@@ -1271,6 +1755,89 @@ fn sample_rate(s: &Dictionary) -> Result<u32, String> {
 
 /// Тело RTSP → словарь plist. Разбор идёт через [`rtsp::plist`]: вложенность
 /// ограничена, иначе тело из сети снимает стек.
+/// Распознанное `updateMRNowPlayingInfo` — метаданные, позиция и обложка.
+#[derive(Debug)]
+struct NowPlaying {
+    replace: bool,
+    metadata: Metadata,
+    progress: Option<Progress>,
+    artwork: Option<(String, Vec<u8>)>,
+}
+
+/// `POST /command` с `type=updateMRNowPlayingInfo` (D63). Конверт
+/// `{type:"npi-text", mergePolicy, params:{…}}` обязателен, иначе
+/// отправитель получает 400; внутри — ключи `kMRMediaRemoteNowPlayingInfo*`
+/// без префикса. Источник: music-assistant/airplay-cli, DESIGN.md §8
+/// (Apache-2.0); код не копировался — только имена полей и их смысл.
+/// `update` can carry only elapsed time, so it may reuse the prior duration.
+fn parse_now_playing(
+    command: &Dictionary,
+    previous_duration: Option<Duration>,
+) -> Option<NowPlaying> {
+    /// Сколько байт обложки принимаем: отправитель шлёт около 43 КБ, предел
+    /// в 5 МиБ — из того же описания и защищает память.
+    const MAX_ARTWORK: usize = 5 << 20;
+    let envelope = command.get("params").and_then(Value::as_dictionary)?;
+    if envelope.get("type").and_then(Value::as_string) != Some("npi-text") {
+        return None;
+    }
+    let replace = match envelope.get("mergePolicy").and_then(Value::as_string)? {
+        "replace" => true,
+        "update" => false,
+        _ => return None,
+    };
+    let params = envelope.get("params").and_then(Value::as_dictionary)?;
+    let text = |key: &str| {
+        params
+            .get(key)
+            .and_then(Value::as_string)
+            .filter(|s| !s.is_empty() && s.len() <= 4096)
+            .map(str::to_owned)
+    };
+    let real = |key: &str| {
+        params
+            .get(key)
+            .and_then(Value::as_real)
+            .filter(|v| v.is_finite())
+    };
+    let duration = real("Duration")
+        .filter(|s| *s > 0.0)
+        .and_then(|s| Duration::try_from_secs_f64(s).ok());
+    let metadata = Metadata {
+        title: text("Title"),
+        artist: text("Artist"),
+        album: text("Album"),
+        genre: text("Genre"),
+        duration,
+    };
+    let progress = duration
+        .or(if replace { None } else { previous_duration })
+        .and_then(|duration| {
+            let elapsed = real("ElapsedTime").filter(|s| *s >= 0.0)?;
+            // Позиция не может быть дальше конца: отправитель считает её сам,
+            // а расхождение иначе уедет в карточку.
+            let position = elapsed.min(duration.as_secs_f64());
+            Some(Progress {
+                position: Duration::try_from_secs_f64(position).ok()?,
+                duration,
+            })
+        });
+    let artwork = params
+        .get("ArtworkData")
+        .and_then(Value::as_data)
+        .filter(|data| !data.is_empty() && data.len() <= MAX_ARTWORK)
+        .map(|data| {
+            let mime = text("ArtworkMIMEType").unwrap_or_else(|| "image/jpeg".into());
+            (mime, data.to_vec())
+        });
+    Some(NowPlaying {
+        replace,
+        metadata,
+        progress,
+        artwork,
+    })
+}
+
 fn plist_dict(body: &[u8]) -> Option<Dictionary> {
     if body.is_empty() {
         return None;
@@ -1284,6 +1851,119 @@ fn write_plist(d: Dictionary) -> Vec<u8> {
         .to_writer_binary(&mut out)
         .expect("запись plist в память не может завершиться ошибкой");
     out
+}
+
+fn error_plist() -> Dictionary {
+    let mut d = Dictionary::new();
+    d.insert("errorCode".into(), Value::Integer(0.into()));
+    d
+}
+
+fn real_value(value: &Value) -> Option<f64> {
+    value
+        .as_real()
+        .or_else(|| value.as_signed_integer().map(|n| n as f64))
+        .or_else(|| value.as_unsigned_integer().map(|n| n as f64))
+}
+
+/// `Content-Location` приходит в plist, а современные отправители кладут его
+/// и в HTTP-заголовок. `Start-Position-Seconds` — секунды; старый
+/// `Start-Position` — доля 0..1, её нельзя перевести в секунды до загрузки
+/// плейлиста, поэтому такая доля сейчас даёт старт с нуля.
+fn parse_play_request(req: &Request) -> Result<(String, f64), u16> {
+    if req.body.len() > 64 * 1024 {
+        return Err(400);
+    }
+    // Некоторые отправители кладут URL только в заголовок и шлют пустое тело.
+    if req.body.is_empty() {
+        return req
+            .headers
+            .get("Content-Location")
+            .filter(|location| !location.trim().is_empty())
+            .map(|location| (location.trim().to_owned(), 0.0))
+            .ok_or(400);
+    }
+    let content_type = req.headers.get("Content-Type").unwrap_or("");
+    let fields = if content_type
+        .to_ascii_lowercase()
+        .contains("apple-binary-plist")
+    {
+        plist_dict(&req.body).ok_or(400u16)?
+    } else if content_type.eq_ignore_ascii_case("text/parameters") {
+        text_parameters(&req.body).ok_or(400u16)?
+    } else {
+        return Err(400);
+    };
+    let location = fields
+        .get("Content-Location")
+        .and_then(Value::as_string)
+        .or_else(|| req.headers.get("Content-Location"))
+        .filter(|location| !location.trim().is_empty())
+        .ok_or(400u16)?
+        .trim()
+        .to_owned();
+    let start = fields
+        .get("Start-Position-Seconds")
+        .and_then(real_value)
+        .or_else(|| fields.get("Start-Position").and_then(real_value))
+        .unwrap_or(0.0);
+    if !start.is_finite() || start < 0.0 {
+        return Err(400);
+    }
+    Ok((location, start))
+}
+
+fn text_parameters(body: &[u8]) -> Option<Dictionary> {
+    let text = std::str::from_utf8(body).ok()?;
+    let mut fields = Dictionary::new();
+    for line in text.lines() {
+        let Some((key, value)) = line.split_once(':') else {
+            continue;
+        };
+        let key = key.trim();
+        let value = value.trim();
+        if key == "Content-Location" {
+            fields.insert(key.into(), Value::String(value.into()));
+        } else if key == "Start-Position" || key == "Start-Position-Seconds" {
+            fields.insert(key.into(), Value::Real(value.parse().ok()?));
+        }
+    }
+    Some(fields)
+}
+
+fn playback_info_xml(duration: f64, position: f64, rate: f64, ready: bool) -> Vec<u8> {
+    let ready = if ready { "<true/>" } else { "<false/>" };
+    // The sender builds its progress bar and scrubber from these ranges.
+    // Empty arrays made the iPhone show no progress even while video played.
+    // A position outside the media (a failed seek in the local demuxer) put
+    // the sender's scrubber past the end and its UI stopped updating, so the
+    // reported position never leaves the media.
+    let duration = duration.max(0.0);
+    let position = if duration > 0.0 {
+        position.clamp(0.0, duration)
+    } else {
+        position.max(0.0)
+    };
+    let loaded = position;
+    let seekable = duration;
+    let body = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
+<plist version=\"1.0\"><dict>\
+<key>duration</key><real>{duration}</real>\
+<key>position</key><real>{position}</real>\
+<key>rate</key><real>{rate}</real>\
+<key>readyToPlay</key>{ready}\
+<key>playbackBufferEmpty</key><false/>\
+<key>playbackBufferFull</key><false/>\
+<key>playbackLikelyToKeepUp</key>{ready}\
+<key>loadedTimeRanges</key><array><dict><key>start</key><real>0</real>\
+<key>duration</key><real>{loaded}</real></dict></array>\
+<key>seekableTimeRanges</key><array><dict><key>start</key><real>0</real>\
+<key>duration</key><real>{seekable}</real></dict></array>\
+</dict></plist>"
+    );
+    body.into_bytes()
 }
 
 fn uint(d: &Dictionary, key: &str) -> Option<u64> {
@@ -1347,6 +2027,11 @@ fn other_receivers(body: &[u8], sender: &[IpAddr]) -> usize {
 }
 
 /// SETPEERS — массив адресов, SETPEERSX — массив словарей с `Addresses`.
+fn classic_flush_boundary(info: &str) -> Option<u32> {
+    info.split(';')
+        .find_map(|part| part.trim().strip_prefix("rtptime=")?.trim().parse().ok())
+}
+
 fn parse_peers(body: &[u8]) -> Vec<IpAddr> {
     let Some(Value::Array(items)) = rtsp::plist::parse(body) else {
         return Vec::new();
@@ -1386,6 +2071,92 @@ impl From<&str> for SetupError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn classic_flush_reads_the_rtp_boundary() {
+        assert_eq!(classic_flush_boundary("seq=12;rtptime=4048"), Some(4048));
+        assert_eq!(
+            classic_flush_boundary("seq=1; rtptime=4294967295"),
+            Some(u32::MAX)
+        );
+        assert_eq!(classic_flush_boundary("seq=1"), None);
+        assert_eq!(classic_flush_boundary("rtptime=4294967296"), None);
+        assert_eq!(classic_flush_boundary("rtptime=-1"), None);
+    }
+
+    #[test]
+    fn now_playing_command_maps_to_the_existing_events() {
+        let mut inner = Dictionary::new();
+        inner.insert("Title".into(), Value::String("Song".into()));
+        inner.insert("Artist".into(), Value::String("Artist".into()));
+        inner.insert("Album".into(), Value::String("Album".into()));
+        inner.insert("Duration".into(), Value::Real(210.5));
+        inner.insert("ElapsedTime".into(), Value::Real(12.0));
+        inner.insert("ArtworkMIMEType".into(), Value::String("image/jpeg".into()));
+        inner.insert("ArtworkData".into(), Value::Data(vec![0xff, 0xd8, 0xff]));
+        let mut envelope = Dictionary::new();
+        envelope.insert("type".into(), Value::String("npi-text".into()));
+        envelope.insert("mergePolicy".into(), Value::String("replace".into()));
+        envelope.insert("params".into(), Value::Dictionary(inner));
+        let mut command = Dictionary::new();
+        command.insert(
+            "type".into(),
+            Value::String("updateMRNowPlayingInfo".into()),
+        );
+        command.insert("params".into(), Value::Dictionary(envelope));
+        let now = parse_now_playing(&command, None).unwrap();
+        assert_eq!(now.metadata.title.as_deref(), Some("Song"));
+        assert_eq!(now.metadata.artist.as_deref(), Some("Artist"));
+        assert_eq!(
+            now.metadata.duration,
+            Some(std::time::Duration::from_secs_f64(210.5))
+        );
+        let progress = now.progress.unwrap();
+        assert_eq!(progress.position, std::time::Duration::from_secs(12));
+        assert_eq!(progress.duration, std::time::Duration::from_secs_f64(210.5));
+        let (mime, data) = now.artwork.unwrap();
+        assert_eq!(mime, "image/jpeg");
+        assert_eq!(data, vec![0xff, 0xd8, 0xff]);
+    }
+
+    #[test]
+    fn now_playing_needs_the_npi_envelope_and_keeps_metadata_without_duration() {
+        let mut inner = Dictionary::new();
+        inner.insert("Title".into(), Value::String("Song".into()));
+        let mut bare = Dictionary::new();
+        bare.insert("params".into(), Value::Dictionary(inner));
+        assert!(parse_now_playing(&bare, None).is_none());
+        let mut inner = Dictionary::new();
+        inner.insert("Title".into(), Value::String("Song".into()));
+        let mut envelope = Dictionary::new();
+        envelope.insert("type".into(), Value::String("npi-text".into()));
+        envelope.insert("mergePolicy".into(), Value::String("replace".into()));
+        envelope.insert("params".into(), Value::Dictionary(inner));
+        let mut command = Dictionary::new();
+        command.insert("params".into(), Value::Dictionary(envelope));
+        let now = parse_now_playing(&command, None).unwrap();
+        assert_eq!(now.metadata.title.as_deref(), Some("Song"));
+        assert!(now.progress.is_none());
+        assert!(now.artwork.is_none());
+    }
+
+    #[test]
+    fn now_playing_update_preserves_duration_and_rejects_invalid_envelopes() {
+        let mut params = Dictionary::new();
+        params.insert("ElapsedTime".into(), Value::Real(12.0));
+        params.insert("Duration".into(), Value::Real(1.0e100));
+        let mut envelope = Dictionary::new();
+        envelope.insert("type".into(), Value::String("npi-text".into()));
+        envelope.insert("params".into(), Value::Dictionary(params));
+        let mut command = Dictionary::new();
+        command.insert("params".into(), Value::Dictionary(envelope.clone()));
+        assert!(parse_now_playing(&command, None).is_none());
+        envelope.insert("mergePolicy".into(), Value::String("update".into()));
+        command.insert("params".into(), Value::Dictionary(envelope));
+        let now = parse_now_playing(&command, Some(Duration::from_secs(100))).unwrap();
+        assert_eq!(now.progress.unwrap().position, Duration::from_secs(12));
+        assert!(now.metadata.duration.is_none());
+    }
 
     #[cfg(feature = "mirroring")]
     #[test]
@@ -1521,6 +2292,26 @@ mod tests {
     }
 
     #[test]
+    fn realtime_channels_come_from_setup() {
+        let mut d = Dictionary::new();
+        d.insert("ct".into(), Value::Integer(1.into()));
+        d.insert("sr".into(), Value::Integer(48_000.into()));
+        d.insert("spf".into(), Value::Integer(352.into()));
+        d.insert("ch".into(), Value::Integer(6.into()));
+        assert_eq!(realtime_format(&d).unwrap().channels, 6);
+        d.insert("ch".into(), Value::Integer(258.into()));
+        assert!(realtime_format(&d).is_err());
+        d.insert("ch".into(), Value::Integer(3.into()));
+        assert!(realtime_format(&d).is_err());
+        d.insert("ct".into(), Value::Integer(4.into()));
+        d.insert("ch".into(), Value::Integer(6.into()));
+        assert!(realtime_format(&d).is_err());
+        d.insert("ct".into(), Value::Integer(1.into()));
+        d.remove("ch");
+        assert_eq!(realtime_format(&d).unwrap().channels, 2);
+    }
+
+    #[test]
     fn volume_scale() {
         let mut p = Player::new(audio_stream::Config::default(), TimeSync::idle(1));
         assert_eq!(p.output_db(-15.0), -15.0);
@@ -1565,6 +2356,69 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn rejected_sender_retries_after_the_owner_leaves() {
+        let mut player = Player::new(audio_stream::Config::default(), TimeSync::idle(1));
+        player.ownership = Ownership::Reject;
+        let one =
+            Stream::buffered(player.audio.clone(), &[1; 32], Arc::new(clock::NoTime)).unwrap();
+        assert!(player.replace(1, one));
+        let two =
+            Stream::buffered(player.audio.clone(), &[2; 32], Arc::new(clock::NoTime)).unwrap();
+        assert!(!player.replace(2, two), "второй отправитель отклонён");
+        assert_eq!(player.active_packets(), Some(0), "прежний поток не тронут");
+
+        // TEARDOWN от отклонённого отправителя не освобождает чужой поток.
+        player.release(2);
+        assert_eq!(player.active_packets(), Some(0));
+        player.release(1);
+        assert_eq!(player.active_packets(), None);
+
+        // Повторная попытка после ухода владельца принимается.
+        let retry =
+            Stream::buffered(player.audio.clone(), &[2; 32], Arc::new(clock::NoTime)).unwrap();
+        assert!(
+            player.replace(2, retry),
+            "после освобождения портов второй отправитель принимается"
+        );
+    }
+
+    #[tokio::test]
+    async fn parallel_teardowns_never_free_the_new_owner() {
+        let mut player = Player::new(audio_stream::Config::default(), TimeSync::idle(1));
+        player.ownership = Ownership::Takeover;
+        let player = Arc::new(player);
+        let one =
+            Stream::buffered(player.audio.clone(), &[1; 32], Arc::new(clock::NoTime)).unwrap();
+        assert!(player.replace(1, one));
+        let two =
+            Stream::buffered(player.audio.clone(), &[2; 32], Arc::new(clock::NoTime)).unwrap();
+        assert!(player.replace(2, two));
+
+        let barrier = Arc::new(std::sync::Barrier::new(2));
+        std::thread::scope(|scope| {
+            let a = player.clone();
+            let b = player.clone();
+            let first_gate = barrier.clone();
+            let second_gate = barrier.clone();
+            scope.spawn(move || {
+                first_gate.wait();
+                a.release(1);
+            });
+            scope.spawn(move || {
+                second_gate.wait();
+                b.release(1);
+            });
+        });
+        assert_eq!(
+            player.active_packets(),
+            Some(0),
+            "параллельные TEARDOWN старой сессии не должны остановить новую"
+        );
+        player.release(2);
+        assert_eq!(player.active_packets(), None);
+    }
+
+    #[tokio::test]
     async fn reject_policy_is_atomic_for_simultaneous_senders() {
         let mut player = Player::new(audio_stream::Config::default(), TimeSync::idle(1));
         player.ownership = Ownership::Reject;
@@ -1595,6 +2449,7 @@ mod tests {
 #[cfg(test)]
 mod realtime_state_tests {
     use super::*;
+    use codec::Codec;
     use std::time::Duration;
     #[derive(Default)]
     struct States(Mutex<Vec<bool>>);
@@ -1663,5 +2518,73 @@ mod realtime_state_tests {
         player.release(1);
         player.release(1);
         assert_eq!(*states.0.lock().unwrap(), vec![true, false]);
+    }
+
+    #[test]
+    fn play_accepts_content_location_header_and_seconds() {
+        let mut req = Request::new("POST", "/play", "HTTP/1.1");
+        req.headers
+            .insert("Content-Type", "application/x-apple-binary-plist");
+        req.headers
+            .insert("Content-Location", "https://example.com/master.m3u8");
+        let mut body = Dictionary::new();
+        body.insert("Start-Position-Seconds".into(), Value::Real(12.5));
+        req.body = write_plist(body);
+        let (location, start) = parse_play_request(&req).unwrap();
+        assert_eq!(location, "https://example.com/master.m3u8");
+        assert_eq!(start, 12.5);
+    }
+
+    #[test]
+    fn play_reads_body_location_and_text_parameters() {
+        let mut req = Request::new("POST", "/play", "HTTP/1.1");
+        req.headers
+            .insert("Content-Type", "application/x-apple-binary-plist");
+        let mut body = Dictionary::new();
+        body.insert(
+            "Content-Location".into(),
+            Value::String("https://example.com/a.m3u8".into()),
+        );
+        body.insert("uuid".into(), Value::String("x".into()));
+        req.body = write_plist(body);
+        let (location, start) = parse_play_request(&req).unwrap();
+        assert_eq!(location, "https://example.com/a.m3u8");
+        assert_eq!(start, 0.0);
+
+        let mut text = Request::new("POST", "/play", "HTTP/1.1");
+        text.headers.insert("Content-Type", "text/parameters");
+        text.body = b"Content-Location: https://example.com/b.m3u8\nStart-Position: 1.5\n".to_vec();
+        assert_eq!(
+            parse_play_request(&text).unwrap(),
+            ("https://example.com/b.m3u8".into(), 1.5)
+        );
+
+        let mut bad = Request::new("POST", "/play", "HTTP/1.1");
+        bad.headers.insert("Content-Type", "application/json");
+        assert_eq!(parse_play_request(&bad), Err(400));
+    }
+
+    #[test]
+    fn playback_info_reflects_state() {
+        let xml = String::from_utf8(playback_info_xml(120.0, 3.5, 1.0, true)).unwrap();
+        assert!(xml.contains("<key>duration</key><real>120</real>"));
+        assert!(xml.contains("<key>position</key><real>3.5</real>"));
+        assert!(xml.contains("<key>rate</key><real>1</real>"));
+        assert!(xml.contains("<key>readyToPlay</key><true/>"));
+        let idle = String::from_utf8(playback_info_xml(0.0, 0.0, 0.0, false)).unwrap();
+        assert!(idle.contains("<key>readyToPlay</key><false/>"));
+    }
+
+    #[test]
+    fn property_plists_carry_zero_error() {
+        let value = rtsp::plist::parse(&write_plist(error_plist())).unwrap();
+        assert_eq!(
+            value
+                .into_dictionary()
+                .unwrap()
+                .get("errorCode")
+                .and_then(Value::as_signed_integer),
+            Some(0)
+        );
     }
 }

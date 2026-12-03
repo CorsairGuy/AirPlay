@@ -62,7 +62,7 @@ pub async fn serve_connection(
 ) -> Result<()> {
     stream.set_nodelay(true)?;
     let local = stream.local_addr()?.ip();
-    let mut session = Session::new(ctx, peer, local);
+    let mut session = Session::new(ctx.clone(), peer, local);
     let mut buf = vec![0u8; 16 * 1024];
     let mut out = Vec::new();
     loop {
@@ -80,6 +80,63 @@ pub async fn serve_connection(
         if !out.is_empty() {
             stream.write_all(&out).await?;
             out.clear();
+        }
+        if session.take_reverse() {
+            info!(%peer, "канал событий PTTH открыт");
+            #[cfg(feature = "hls")]
+            return reverse_channel(stream, ctx.fcup.clone()).await;
+            #[cfg(not(feature = "hls"))]
+            return reverse_channel(stream).await;
+        }
+    }
+}
+
+/// После `101 Switching Protocols` сокет принадлежит отправителю: по нему
+/// уходят FCUP-запросы плейлистов, а ответы читаются и отбрасываются —
+/// сами плейлисты приходят отдельным `POST /action`.
+#[cfg(feature = "hls")]
+async fn reverse_channel(
+    mut stream: TcpStream,
+    fcup: Option<Arc<media::hls::Fcup>>,
+) -> Result<()> {
+    let Some(fcup) = fcup else {
+        return hold_reverse(stream).await;
+    };
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    fcup.attach(tx);
+    let mut buf = [0u8; 4096];
+    loop {
+        tokio::select! {
+            Some(bytes) = rx.recv() => {
+                stream.write_all(&bytes).await?;
+            }
+            read = tokio::time::timeout(Duration::from_secs(300), stream.read(&mut buf)) => {
+                match read {
+                    Ok(Ok(0)) => return Ok(()),
+                    Ok(Ok(_)) => {}
+                    Ok(Err(e)) => return Err(e.into()),
+                    Err(_) => return Ok(()),
+                }
+            }
+        }
+    }
+}
+
+#[cfg(not(feature = "hls"))]
+async fn reverse_channel(stream: TcpStream) -> Result<()> {
+    hold_reverse(stream).await
+}
+
+/// Пока событий нет, соединение просто удерживается, иначе iPhone
+/// открывает `/reverse` заново каждую секунду.
+async fn hold_reverse(mut stream: TcpStream) -> Result<()> {
+    let mut buf = [0u8; 4096];
+    loop {
+        match tokio::time::timeout(Duration::from_secs(300), stream.read(&mut buf)).await {
+            Ok(Ok(0)) => return Ok(()),
+            Ok(Ok(_)) => {}
+            Ok(Err(e)) => return Err(e.into()),
+            Err(_) => return Ok(()),
         }
     }
 }
