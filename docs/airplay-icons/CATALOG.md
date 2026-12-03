@@ -1,95 +1,41 @@
 # Каталог иконок AirPlay
 
-Здесь перечислены 38 имеющихся примеров, а не все возможные иконки пикера. О том, какие поля могут влиять на выбор и что ещё предстоит проверить, см. [Выбор и покрытие](SELECTION-AND-COVERAGE.md).
+Основной каталог описывает системные символы выбора маршрута iOS 27.2: 29 имён, непосредственно возвращаемых обработчиком отдельных устройств и групп. Для каждого показан исходный растровый вариант; ещё два размера находятся в [папке символов](picker-symbols/). Отдельно приведены известные соответствия моделей. Этот список не исчерпывает динамические и фотореалистичные изображения.
 
-Поля `model` и `at` описывают отображённые примеры. Название устройства — расшифровка модели; иконка может изображать другое устройство. `нет` означает, что поле не объявлялось. Эти значения характеризуют внешний вид, а не подтверждают совместимость AirPlay.
+Правила ниже имеют приоритет над [архивом прежних наблюдений](LEGACY-OBSERVATIONS.md), где могли быть ошибки. Различайте объявленную модель, внутренний тип устройства и конечный символ: модель и состав группы могут изменить результат. Значок не доказывает совместимость AirPlay.
 
-Иллюстрации примеров имеют ограниченное разрешение. Дубликаты сохранены для сравнения; системные символы приведены ниже.
+## Поле `at` для одного маршрута
 
-![Все иконки по группам](atlas.png)
+| TXT `at` | Системная классификация | Основная ветвь значка |
+|---:|---|---|
+| 1 | Телевизор стороннего производителя | `tv` |
+| 2 | Приставка стороннего производителя | `tv.and.mediabox` |
+| 3 | ТВ-стик стороннего производителя | `mediastick` |
+| 4 | Mac | Символ модели, иначе `macbook` |
+| 5 | Устройство iOS | Символ модели или категории устройства |
+| 6 | Устройство visionOS | Символ модели, иначе `vision.pro.fill` |
+| 7 | Домашний аксессуар | Символ модели и состава группы |
 
-## Телевизоры и приставки
+Если `at` отсутствует или не распознан, учитываются префиксы `model`, затем биты `features` 26, 51 и 49. Приоритеты и исключения приведены в [разборе выбора](SELECTION-AND-COVERAGE.md).
 
-| Иконка | Запись | Идентификатор `model` | `at` | Расшифровка / отображение |
-|---|---|---|---|---|
-| ![UI-1](icons/UI-1.png) | UI-1 | `AppleTV3,2` | 1 | Телевизор |
-| ![UI-2](icons/UI-2.png) | UI-2 | `AppleTV3,2` | 2 | Телевизор с приставкой |
-| ![UI-3](icons/UI-3.png) | UI-3 | `AppleTV3,2` | 3 | Приставка |
-| ![UI-12](icons/UI-12.png) | UI-12 | `AppleTV3,2` | нет | Apple TV |
+## Группы и приоритет
 
-## Колонки
+Вначале для одиночного устройства проверяются символы модели и продукта. Для групп раньше общих категорий обрабатываются специальные составы домашних аксессуаров, затем обозначения группы колонок и телевизора с колонкой. Далее проверяются сочетания HomePod/Hi-Fi/Apple TV и только после них — отдельные категории. Пикер использует готовые символы сочетаний, а не произвольное наложение значков.
 
-| Иконка | Запись | Идентификатор `model` | `at` | Расшифровка / отображение |
-|---|---|---|---|---|
-| ![UI-4](icons/UI-4.png) | UI-4 | `AudioAccessory1,1` | нет | HomePod |
-| ![UI-5](icons/UI-5.png) | UI-5 | `AudioAccessory5,1` | нет | HomePod mini |
-| ![UI-31](icons/UI-31.png) | UI-31 | `Device1,8218` | 4 | Beats Pill (2024) |
+| Состав | Системный символ | Изображение |
+|---|---|---|
+| Группа колонок | `hifispeaker.2` | ![hifispeaker.2](picker-symbols/hifispeaker.2.svg-0eb039ddd9c1301d.png) |
+| Телевизор с колонкой | `tv.and.hifispeaker.fill` | ![tv.and.hifispeaker.fill](picker-symbols/tv.and.hifispeaker.fill.svg-fc54101ed72ae8d2.png) |
+| Apple TV + Hi-Fi | `hifispeaker.and.appletv.fill` | ![hifispeaker.and.appletv.fill](picker-symbols/hifispeaker.and.appletv.fill.svg-3c1a2be23153dbf5.png) |
+| HomePod + Hi-Fi | `hifispeaker.and.homepod.fill` | ![hifispeaker.and.homepod.fill](picker-symbols/hifispeaker.and.homepod.fill.svg-c81ef33b9e42482d.png) |
+| HomePod mini + Hi-Fi | `hifispeaker.and.homepodmini.fill` | ![hifispeaker.and.homepodmini.fill](picker-symbols/hifispeaker.and.homepod.mini.fill.svg-cd7c500592d73cea.png) |
+| Две или более Hi-Fi колонок | `hifispeaker.2.fill` | ![hifispeaker.2.fill](picker-symbols/hifispeaker.2.fill.svg-07a528b6b0169870.png) |
+| Одна Hi-Fi колонка | `hifispeaker.fill` | ![hifispeaker.fill](picker-symbols/hifispeaker.fill.svg-e4068b3476a964b6.png) |
+| Более одной пары наушников | `person.2.fill` | ![person.2.fill](picker-symbols/person.2.fill.svg-207c92f8642d8330.png) |
 
-## Наушники
+Для HomePod и домашних аксессуаров существуют дополнительные ветви с разрешением типа и варианта; не все их конечные имена и условия уже расшифрованы.
 
-| Иконка | Запись | Идентификатор `model` | `at` | Расшифровка / отображение |
-|---|---|---|---|---|
-| ![UI-9](icons/UI-9.png) | UI-9 | `AirPods1,1` | 4 | AirPods |
-| ![UI-10](icons/UI-10.png) | UI-10 | `AirPodsPro1,1` | 4 | AirPods Pro |
-| ![UI-11](icons/UI-11.png) | UI-11 | `AirPodsMax1,1` | 5 | AirPods Max |
-| ![UI-29](icons/UI-29.png) | UI-29 | `BeatsFitPro1,1` | 4 | Beats Fit Pro |
-| ![UI-30](icons/UI-30.png) | UI-30 | `BeatsSolo3,1` | 4 | Beats Solo3 |
-| ![UI-33](icons/UI-33.png) | UI-33 | `BeatsStudioBuds1,1` | 4 | Beats Studio Buds |
-| ![UI-34](icons/UI-34.png) | UI-34 | `BeatsX1,1` | 4 | BeatsX |
-| ![UI-35](icons/UI-35.png) | UI-35 | `PowerBeats3,1` | 4 | Powerbeats 3 |
-| ![UI-36](icons/UI-36.png) | UI-36 | `PowerBeats4,1` | 4 | Powerbeats (4-го поколения) |
-
-## iPhone и телефон
-
-| Иконка | Запись | Идентификатор `model` | `at` | Расшифровка / отображение |
-|---|---|---|---|---|
-| ![UI-7](icons/UI-7.png) | UI-7 | `OLED55C4RLA.DRUQLJP` | 5 | Телефон (модель объявлена как LG) |
-| ![UI-16](icons/UI-16.png) | UI-16 | `iPhone1,2` | 4 | iPhone с кнопкой |
-| ![UI-17](icons/UI-17.png) | UI-17 | `iPhone10,6` | 4 | iPhone X |
-| ![UI-25](icons/UI-25.png) | UI-25 | `iPhone15,2` | 4 | iPhone 14 Pro |
-
-## iPad и iPod
-
-| Иконка | Запись | Идентификатор `model` | `at` | Расшифровка / отображение |
-|---|---|---|---|---|
-| ![UI-14](icons/UI-14.png) | UI-14 | `iPad1,1` | 4 | iPad с кнопкой |
-| ![UI-15](icons/UI-15.png) | UI-15 | `iPad13,1` | 4 | iPad без кнопки |
-| ![UI-18](icons/UI-18.png) | UI-18 | `iPod2,1` | 4 | iPod touch |
-
-## Ноутбуки и моноблоки
-
-| Иконка | Запись | Идентификатор `model` | `at` | Расшифровка / отображение |
-|---|---|---|---|---|
-| ![UI-6](icons/UI-6.png) | UI-6 | `MacBookPro18,3` | 4 | MacBook Pro |
-| ![UI-24](icons/UI-24.png) | UI-24 | `MacBook10,1` | 4 | MacBook (2017) |
-| ![UI-19](icons/UI-19.png) | UI-19 | `iMacPro1,1` | 4 | iMac Pro |
-
-## Настольные компьютеры
-
-| Иконка | Запись | Идентификатор `model` | `at` | Расшифровка / отображение |
-|---|---|---|---|---|
-| ![UI-20](icons/UI-20.png) | UI-20 | `Mac13,1` | 4 | Mac Studio |
-| ![UI-21](icons/UI-21.png) | UI-21 | `Mac14,3` | 4 | Mac mini M2 |
-| ![Mac-mini-M4](icons/Mac-mini-M4.png) | Mac-mini-M4 | `Mac16,10` | 4 | Mac mini M4 (2024) |
-| ![Mac-mini-M4-Pro](icons/Mac-mini-M4-Pro.png) | Mac-mini-M4-Pro | `Mac16,11` | 4 | Mac mini M4 Pro (2024) |
-| ![UI-22](icons/UI-22.png) | UI-22 | `MacPro6,1` | 4 | Mac Pro (2013) |
-| ![UI-23](icons/UI-23.png) | UI-23 | `MacPro7,1` | 4 | Mac Pro (2019) |
-| ![UI-26](icons/UI-26.png) | UI-26 | `ADP2,1` | 4 | Прототип Apple (ADP2,1) |
-
-## AirPort
-
-| Иконка | Запись | Идентификатор `model` | `at` | Расшифровка / отображение |
-|---|---|---|---|---|
-| ![UI-27](icons/UI-27.png) | UI-27 | `AirPort4,102` | 4 | AirPort |
-| ![UI-28](icons/UI-28.png) | UI-28 | `AirPort10,115` | 4 | AirPort |
-
-## Часы и гарнитуры
-
-| Иконка | Запись | Идентификатор `model` | `at` | Расшифровка / отображение |
-|---|---|---|---|---|
-| ![UI-13](icons/UI-13.png) | UI-13 | `Watch1,1` | 4 | Apple Watch |
-| ![UI-8](icons/UI-8.png) | UI-8 | `OLED55C4RLA.DRUQLJP` | 6 | Гарнитура (модель объявлена как LG) |
-| ![UI-32](icons/UI-32.png) | UI-32 | `RealityDevice14,1` | 4 | Apple Vision Pro |
+В этих ветвях системные графические варианты используют маски `0x2` (`fill`), `0x400000` (`homepod`), `0x800000` (`homepodmini`) и `0x1000000` (`appletv`). Например, Apple TV + HomePod запрашивает тип Apple TV с вариантом `homepod` и заполнением. Эти маски относятся к выбору изображения и не передаются в TXT как `at` или `features`.
 
 ## Системные символы маршрутов и групп
 
@@ -128,3 +74,21 @@
 | `speaker.wave.2.fill` | Запасной символ, когда конкретное имя не получено. | ![speaker.wave.2.fill](picker-symbols/speaker.wave.2.fill.svg-90ecef7bfa3f0e03.png) |
 
 Управление через `model`, `at` и `features`, порядок проверок и границы подтверждения описаны в [разборе выбора](SELECTION-AND-COVERAGE.md).
+
+## Символы модельного реестра
+
+Ниже — символы, указанные для моделей в системном реестре iOS 27.2 или у их родительского типа. Для маршрута `at=4` ветвь Mac передаёт `modelID` в разрешение символа одиночного устройства. Файлы ниже — системные растровые варианты соответствующих имён. Таблица **не утверждает**, что именно этот вариант всегда показан: разрешение может учитывать варианты символа, состав маршрута и путь фотореалистичного изображения.
+
+| `model` | Имя в реестре → актуальное имя | Системный вариант |
+|---|---|---|
+| `AudioAccessory5,1` | `homepodmini` → `homepod.mini` | [PNG](picker-symbols/homepod.mini.svg-e76d7ca34aacdb0b.png) |
+| `Device1,8218` | `beats.pill.fill` | [PNG](picker-symbols/beats.pill.fill.svg-f26e12bd61fd06a0.png) |
+| `iPhone1,2` | `iphone.gen1` | [PNG](picker-symbols/iphone.gen1.svg-e2f9e48573e4e922.png) |
+| `iPhone15,2` | `iphone.gen3` | [PNG](picker-symbols/iphone.gen3.svg-632dce284d65ad05.png) |
+| `iPad1,1` | `ipad.homebutton` → `ipad.gen1` | [PNG](picker-symbols/ipad.gen1.svg-061ba54a53fadc3d.png) |
+| `iPod2,1` | `ipodtouch` → `ipod.touch` | [PNG](picker-symbols/ipod.touch.svg-81cd598890f6f983.png) |
+| `Mac16,10`, `Mac16,11` | `macmini.gen3.fill` | [PNG](picker-symbols/macmini.gen3.fill.svg-4dabf57e44206281.png) |
+| `Watch1,1` | `applewatch` | [PNG](picker-symbols/applewatch.svg-52ff99654f9a7f90.png) |
+| `RealityDevice14,1` | `visionpro` → `vision.pro` | [PNG](picker-symbols/vision.pro.svg-ff0708d94929f260.png) |
+
+В каталоге `picker-symbols` для каждого имени сохранены три варианта масштаба 3. Для остальных моделей из каталога прямое соответствие имени пока не установлено: отсутствие строки в таблице не означает отсутствие символа.
