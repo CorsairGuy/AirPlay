@@ -604,16 +604,19 @@ crossfade, кривая перехода и стоп-кадр из этого н
 
 ### R-21 — Какие поля wire-spec код не читает и что об этом скажет трасса (уточняет R-16…R-20 по границам)
 
-Срез кода: ветка `research/device-observations`, `0e7dd90`. Таблицы и приоритеты —
+Срез кода: ветка `research/device-observations`, `0e7dd90` плюс правки
+3 декабря 2026 (трасса, `sessionUUID`). Таблицы и приоритеты —
 [AIRPLAY-FIELD-GAP](AIRPLAY-FIELD-GAP-20261203.md). Только чтение кода.
 
 - Initial SETUP: читаются `timingProtocol`, `timingPort`,
   `isRemoteControlOnly`, `ekey`/`eiv` (только под `mirroring`), `groupUUID`,
-  `timingPeerInfo`, `streams`. Не читаются `sessionUUID`,
-  `isScreenMirroringSession`, `isGroupLeader`,
-  `groupContainsGroupLeader`, `isMultiSelectAirPlay`, `timingPeerList`,
-  `deviceID`/`macAddress`/`name`/`model`,
-  `sourceVersion`/`osName`/`osVersion`/`osBuildVersion`.
+  `timingPeerInfo`, `streams`. С 3 декабря 2026 читаются и `sessionUUID` с
+  `isScreenMirroringSession`: SETUP с тем же UUID с того же адреса
+  присоединяется к сессии (получает `id` владельца), чужой адрес с тем же
+  UUID отклоняется; назначение хранится явно и перекрывает вывод из типов
+  потоков. Не читаются `isGroupLeader`, `groupContainsGroupLeader`,
+  `isMultiSelectAirPlay`, `timingPeerList`, `deviceID`/`macAddress`/`name`/
+  `model`, `sourceVersion`/`osName`/`osVersion`/`osBuildVersion`.
 - Дескрипторы: `ct`, `ss`, `sr`, `spf`, `ch`, `shk`, `type`; для видео —
   `streamConnectionID`. Не читаются `audioFormat` (отдельное от `ct`
   пространство), входящие `latencyMax`/`latencyMin`, `usingScreen`.
@@ -636,6 +639,10 @@ crossfade, кривая перехода и стоп-кадр из этого н
 
 **Статус:** проверка кода, не поведения. Ни один пункт не подтверждает, что
 реальный отправитель пришлёт эти поля или отреагирует на их отсутствие.
+`sessionUUID` и `isScreenMirroringSession` проверены **только
+синтетическими** SETUP в `session_tests` (`services/media/src/rx.rs`):
+реальный отправитель их не присылал, и что он делает при расхождении
+объявленного назначения с типами потоков — неизвестно.
 
 ### R-22 — WallpaperAgent: режимы презентации, две поверхности и пауза desktop effects (уточняет R-20)
 
