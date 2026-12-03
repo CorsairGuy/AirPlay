@@ -6,6 +6,23 @@ Google описывает двусторонний прямой обмен Quick
 
 В `sharingd` обнаружены отдельные классы `SDAirDropAWDLSingleBandManager`, `SDAirDropBLEBroadcaster`, `SDAirDropBLEController`, `SDAirDropBonjourBrowser` и `SDAirDropBonjourServer`. Это указывает на отдельные компоненты AWDL, BLE и Bonjour, но сами имена не устанавливают последовательность сообщений, формат кадров или путь Google. Запрос и ответ согласия представлены `AskRequest` и `AskResponse`; формат и порядок проверяются отдельно.
 
+## Статический разбор `sharingd` iOS 27.2 (24B119)
+
+Метаданные Objective-C дают следующие точки входа. Это объявления методов и полей, а не подтверждённая трасса вызовов:
+
+| Участок | Обнаруженные методы и поля | Что ещё проверить |
+|---|---|---|
+| Отправитель | `SDAirDropClient.requireAWDL`, `connectionOverP2P:`, `releasePeerToPeerIfPossible:`, `logInterfaceUsedForSending:` | Условия выбора интерфейса и связь с режимом видимости. Само наличие метода `requireAWDL` не доказывает, что AWDL обязателен во всех сценариях. |
+| Подготовка запросов | `discoverBodyDataInFormat:`, `askBodyDataInFormat:`, `sendRequest:`, `parseDiscoverResponse:`, `parseAskResponse:` | Состав plist и порядок запросов. Имена методов не устанавливают URL, HTTP-коды и формат полей. |
+| Приёмник | `SDAirDropConnection` содержит `_discoverRequest`, `_askRequest`, `_uploadRequest`, `_userAccepted`, `_senderTrusted`, `_contactsOnly`; есть `parseDiscoverRequest`, `handleDiscoverRequest`, `parseAskRequest`, `allowAskRequestFromPerson:`, `handleAskRequest`, `startReceivingFile:error:` | Условия доверия, согласия и допуска загрузки необходимо установить по управляющим переходам и захвату обмена. |
+| Сжатие | `SDAirDropCompressor` содержит `executeReadWithAdaptiveCompression`, `executeWriteWithAdaptiveCompression`, `sendOutgoingChunk:length:compressed:` | Нельзя по именам восстановить формат блоков или считать, что сжатие обязательно. |
+
+В строках отправителя отдельно встречаются сообщения `identity not available ... no Apple ID certificate` и `intermediate certificate not available ... no Apple ID certificate`. Они указывают на существование обрабатываемых случаев отсутствия этих сертификатов; по строкам нельзя заключить, какой режим допускает передачу или что проверка доверия отключена. Рядом есть сообщение `receiver is not trusted`, а у приёмника — сообщения о проверке цепочки сертификатов.
+
+В том же бинарнике встречаются `AIRDROP_USING_AWDL`, `AIRDROP_USING_LOCAL_WIFI`, `AIRDROP_USING_WIFI`, `AIRDROP_USING_CELLULAR` и проводные варианты. Их назначение и условия не восстановлены: наличие таких строк само по себе **не доказывает**, что обычный iPhone позволяет стороннему Windows-приёмнику работать через общую точку доступа.
+
+Строки Google `mosey`, `wondertap` и `Quick Share` в проверенном `sharingd` не обнаружены. Это не опровергает совместимость: реализация Google может говорить на протоколе AirDrop без специальной ветви для Android в коде Apple. Определить её конкретный транспорт по Apple-бинарнику пока не удалось.
+
 ## Кандидаты для исследования
 
 - [mosey-extended](https://github.com/thelok1s/mosey-extended) описывает Android-службу `mosey_server`, интерфейс `wonder` и зависимость от возможностей драйвера. Это стороннее исследование; указанные там команды и сведения о радиоканале ещё не проверены на имеющемся бинарнике.
