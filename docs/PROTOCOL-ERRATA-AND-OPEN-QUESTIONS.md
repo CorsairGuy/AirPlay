@@ -236,6 +236,196 @@
 
 Вывод: ни AirDrop, ни общий буфер Apple на Windows не реализуются совместимо. Всё, что имеет смысл делать, — собственный обмен с явным согласием и сроком жизни, и его нельзя выдавать за AirDrop или Continuity.
 
+## Aerial: каталог, модель, выбор сцен и кэш (3 декабря 2026)
+
+Профили: macOS 27.2 (26B123) и tvOS 27.2 / audioOS 27.2 (24K122). Ниже — то,
+что читается в самих артефактах этих сборок. Сетевой обмен, длительности сцен
+и переходы не снимались, поэтому остаются открытыми (U-09).
+
+### R-16 — Каталог macOS 27.2 плоский, а имена полей не те, что в D-06 (уточняет D-06, D-07)
+
+**Где:** `System/Library/ExtensionKit/Extensions/WallpaperAerialsExtension.appex/Contents/Resources/entries.json`,
+194 264 байта — встроенный запасной манифест сборки. Это же расширение
+(`WallpaperAerialsExtension`, проект `WallpaperMac-313.1.14.401`) обслуживает
+обои Aerial.
+
+**Верхний уровень:** `version` = 2, `localizationVersion` = `22L-1`,
+`initialAssetCount` = 4, `assets` (164), `categories` (6). Ни `remoteURLs`,
+ни `playOrder`, ни `previewImageURL`, ни `User` в манифесте нет: имена из D-06
+принадлежат модели Core Data, а не формату каталога (см. R-17).
+
+**Запись `assets[]`** — плоский список, вложенных `assets` в категориях нет:
+
+| Поле | Тип | Наблюдение |
+| --- | --- | --- |
+| `id` | строка | UUID записи |
+| `shotID` | строка | монтажный код, например `GG_LM_H`, `W010_C003_F01`; уникален во всех 164 записях |
+| `localizedNameKey`, `accessibilityLabel` | строка | ключ локализации и подпись (у большинства `"macOS"`) |
+| `categories` | массив строк | идентификаторы категорий |
+| `subcategories` | массив строк | идентификаторы подкатегорий (UUID) |
+| `includeInShuffle` | bool | истина у 117 из 164 |
+| `showInTopLevel` | bool | истина у 125 из 164 |
+| `preferredOrder` | число | 0…83, 84 разных значения на 164 записи: порядок общий для вариантов одной сцены |
+| `pointsOfInterest` | объект | ключи `"0"`, `"100"`, … (секунды кадра) → идентификатор точки; непустой у 143 из 164, до 9 точек |
+| `previewImage` | строка | URL превью |
+| `url-4K-SDR-240FPS` | строка | URL файла; **единственный** ключ `url-*` во всех 164 записях |
+| `variant` | объект | только у 4 записей: `appearance` = `light`/`dark`, `orientation` = `landscape`/`portrait` |
+| `group` | строка | только у 44 записей: `19J-1`, `19K-1`, `21J-1` — метка партии, а не пара вариантов |
+| `videoGravity` | строка | только у 4 записей, значение `resize` |
+
+**Категории и подкатегории.** Шесть категорий, из них одна текстовая
+(`dynamic-aerials`) и пять с UUID; поля: `id`, `localizedNameKey`,
+`localizedDescriptionKey`, `preferredOrder` (0…5), `previewImage`,
+`representativeAssetID`, `subcategories`. Подкатегорий 65 (1 + 19 + 6 + 17 + 21 + 1),
+поля те же; `combineVariants` есть только у подкатегории `dynamic-aerials`
+(значение `true`).
+
+**Связи.** Только по идентификаторам и в обе стороны: запись перечисляет свои
+`categories`/`subcategories`, категория указывает `representativeAssetID` в
+плоский список. Каскадного владения и вложенных массивов нет — модель, которая
+ждёт `categories[].subcategories[].assets[]`, этот манифест разберёт пустым.
+
+**Статус:** подтверждено на встроенном файле одной сборки (содержимое файла,
+а не поведение сети). Формат скачанного манифеста и совпадение полей с
+ответом `resources-config-27-2.plist` не проверялись.
+
+**Что остаётся неизвестным:** как скачанный манифест отличается от встроенного,
+что означают числа `initialAssetCount` и `version` при миграции, почему у 21
+записи `pointsOfInterest` пуст, и какие ключи `url-*` приходят для других
+разрешений.
+
+### R-17 — Модель Core Data tvOS 27.2: четыре сущности без связей, история в шести версиях (уточняет D-06)
+
+**Где:** `System/Library/PrivateFrameworks/TVIdleServices.framework/Aerial.momd`,
+файлы `Aerial-v2.mom` … `Aerial-v6.mom` плюс `Aerial-v6.omo`; текущая — шестая.
+Модель читается как `NSKeyedArchiver`-plist: сущности, `NSPropertyName`,
+`NSAttributeType`.
+
+**Сущности и поля (v6):**
+
+| Сущность | Поля |
+| --- | --- |
+| `Asset` (класс `TVISAerialAssetEntity`) | `identifier`, `shotID`, `localizedNameKey`, `accessibilityLabel`, `pointsOfInterest`, `remoteURLs`, `previewImageURL` (тип 1200, класс `NSURL`), `lastDownloaded` (date), `group`, `preferredOrder` (int64), `playOrder` (int16, по умолчанию −1), `includeInShuffle` (bool, по умолчанию истина), `showInTopLevel` (bool, по умолчанию истина), `isActive` (bool, по умолчанию истина) |
+| `Category` | `identifier`, `localizedNameKey`, `localizedDescriptionKey`, `preferredOrder` (int64), `previewImageURL`, `isActive` |
+| `Subcategory` | `identifier`, `localizedNameKey`, `localizedDescriptionKey`, `preferredOrder` (int64), `isActive` |
+| `User` | `identifier`, `lastActiveDate` (date) |
+
+**Связей нет ни в одной версии:** у всех четырёх сущностей ноль
+`NSRelationships`. Категория, подкатегория и запись ссылаются друг на друга
+строковыми идентификаторами, как и в манифесте R-16. `User` — не владелец
+выбора, а запись с `identifier` и `lastActiveDate`.
+
+**Миграции:** v2 — только `Asset` (8 полей) и `Category` (6); v3 — добавлены
+`Subcategory` и `Asset.previewImageURL`; v4 — добавлена `User`; v5 — в `Asset`
+добавлены `includeInShuffle`, `localizedNameKey`, `preferredOrder`,
+`showInTopLevel`; v6 — `Asset.isActive`. То есть упорядочивание и участие в
+shuffle появились позже самих записей, а признак активности — в последней
+версии модели.
+
+**Статус:** подтверждено по модели одной сборки.
+
+**Что остаётся неизвестным:** `pointsOfInterest` и `remoteURLs` объявлены
+типом 1800 (`NSUUID`), а не строкой, словарём или массивом. Как они
+соответствуют словарю точек и набору ссылок из JSON, где хранятся сами
+значения и не является ли это ошибкой модели, — не установлено. Не проверено
+и то, что v6 действительно используется на устройстве, а не оставлена для
+чтения старых баз.
+
+### R-18 — Выбор сцены, кэш и граница «видео / анимация» (уточняет D-07, U-09)
+
+**Адрес каталога (macOS 27.2).** В расширении остаётся строка
+`https://configuration.apple.com/configurations/internetservices/aerials/resources-config-27-2.plist`:
+конфигурация привязана к паре версий ОС, как уже было записано для 26-0 в
+`docs/REFERENCES.md`. Переопределения: `AerialManifestURLOverride`,
+`AerialManifestLocalPathOverride`, `AerialManifestForceLocal` (с ним скачанный
+манифест пропускается). Отказы и миграция: «Unable to load initial aerial
+manifest», «Loading fallback manifest», «No aerial categories found in manifest»,
+«Skipping aerial manifest migration, not necessary to migrate from %ld»,
+«Resetting invalid aerial ID to the system default aerial during migration».
+Встроенный `entries.json` — это и есть fallback, а не рабочий каталог.
+
+**Выбор (macOS 27.2).** Частота смены объявлена перечислением:
+`AerialShuffleFrequency` = `fiveSeconds`, `twelveHours`, `continuously`,
+`oneDay`, `oneWeek`, `twoDays`; отдельный флаг `ShowFiveSecondAerialShuffleOption`.
+Дальше: `ShuffleItemLoader`, строка прогресса `ROTATES_THROUGH_%d_AERIALS`,
+`selectedAerialIDs`, `AerialChoiceConfiguration` (одно поле — `assetID`),
+`ActiveAerialWallpaperRegistry`, `AerialSolarPosition`, `AerialAppearance`,
+`AerialVariant`. Солнечные фазы (`GG_A_SUNSET`, `GG_A_DAY`, `GG_A_EVENING`,
+`GG_A_NIGHT`) — отдельные записи одной подкатегории, а не кадры одного файла.
+
+**Кэш (macOS 27.2).** Каталог `/Library/Application Support/com.apple.idleassetsd/`
+и подкаталог `Customer/`. Манифестом и файлами заведуют
+`AerialAssetManifestManager`, `AerialActivityScheduler`, `AerialNetworkMonitor`,
+`AerialAssetLoader`; политика загрузки — `AerialBackgroundDownloadPolicy` с
+тремя отказами: состояние устройства, бюджет времени, недоступная сеть;
+полнометражная версия умолчаний грузится отдельно и только при разрешённых
+автоматических загрузках системных данных. Отметки: `LastAerialDownloadDate`,
+на запись — `WallpaperAssetDownloadState` (`assetID`, `progress`,
+`isDownloaded`). Отладочный интерфейс: `downloadAsset`, `removeAsset`,
+`downloadAssetState`, `accessAllAssets`, `DebugAssetType` (в том числе
+`downloaded`).
+
+**Кэш (tvOS 27.2).** `idleassetsd` работает под пользователем `mobile`, отдаёт
+MachServices `com.apple.idleassetsd.xpc`, `com.apple.idleassetsd.ambient.xpc` и
+`com.apple.idleassetsd.CacheDelete`; каталоги `/Library/Caches/com.apple.idleassetsd/`,
+`/Library/Caches/com.apple.AppleTV/ScreenSaverImages/`,
+`/Library/HTTPStorages/com.apple.idleassetsd/`; настройки
+`com.apple.idleassetsd.etags` и `com.apple.idleassetsd.portraitClock`.
+Демон просыпается по notifyd: изменения настроек и типа хранителя,
+`IdleScreenRefreshIntervalChanged`, фильтр Photos, обновление службы ассетов,
+завершение старта PineBoard, смена языка. Права:
+`com.apple.private.CacheDelete` и `com.apple.private.assetsd.xpcstore_restricted.access`.
+
+**FairPlay на tvOS.** В правах того же `idleassetsd` есть `fairplay-client` и
+`com.apple.fairplayd.versioned`. Признак того, что медиа на tvOS защищено, а не
+просто скачивается по https, как в манифесте macOS. Ключи и обмен не
+проверялись — статус остаётся признаком, DRM по одному имени не утверждается.
+
+**Постер на tvOS 27.2.** Aerial на tvOS больше не один проигрыватель:
+`Applications/IdleScreen.app/Extensions/AerialPoster.appex` — провайдер
+PosterKit (`com.apple.posterkit.provider`, роль `PRPosterRoleAmbient`), имя
+сервиса `poster.aerial`, XPC `com.apple.idleassetsd.ambient.xpc`, доступ только
+на чтение к `/Library/Caches/com.apple.idleassetsd/`, звук выключен на уровне
+права `com.apple.QuartzCore.secure-mode`. Модель `IdlePosterKit`:
+
+- `PosterInfo` — `posterState`, `shouldHideInSwitcher`, `availableCompositions`,
+  `supportsSound`, описание, `needsMoreAssets`;
+- `Composition` — `id`, `assetGroups`, необязательная `configuration`;
+- `AssetGroup` — `id`, `pScore`, `paGroup`;
+- `RecencyTracker.Entity` — `currentRelevance` и `beginning` (дата).
+
+Вызовы в бинарнике: `downloadDatesOfPlayableAssets(in:)`, `makeCompositions(in:)`;
+сообщения: «Creating composition with p-score: %f, r-score: %f», «No playable
+assets. Returning default composition.», «Unexpected snapshot type for
+poster.aerial». Отсюда: выбор сцены на tvOS — это построение композиции из
+групп с двумя оценками (p-score и r-score) и учётом давности, а не выбор
+одного файла из списка. Поля `assets`, `dateDownloaded`, `localAssetURL`
+расширение получает от службы, а не из JSON.
+
+**«Видео» и «анимация» раздельно.** В манифесте macOS одна запись — один
+файл (`url-4K-SDR-240FPS`), вариантность выражается полями `variant` и
+`combineVariants`, солнечные фазы — отдельными записями. На tvOS единицы
+воспроизведения — композиция групп, и звук объявлен отдельным признаком.
+Отдельного типа «анимация» нет ни в манифесте, ни в модели Core Data; стили
+`TVScreenSaverStyle*` (`Cascade`, `KenBurns`, `Origami`, `Snapshots` и другие)
+относятся к фото-хранителю, а не к Aerial, и смешивать их с ним нельзя.
+
+**Что это меняет у нас.** Читатель `Wallpaper/aerials/catalog.rs`
+(`pick_variant`) перебирает только `url-1080-H264`, `url-1080-SDR`,
+`url-4K-SDR`, `url-4K-H264`, `url-1080-HDR`, `url-4K-HDR`; ключа
+`url-4K-SDR-240FPS` там нет, поэтому каждая запись манифеста 27.2
+отбрасывается и разбор заканчивается ошибкой «catalog has no playable
+entries». При этом `docs/REFERENCES.md` и `docs/ARCHITECTURE.md` уже называют
+это поле для macOS 14/15/26 — расхождение документации с кодом, а не с
+поведением Apple. Категорий, подкатегорий, `includeInShuffle`, `showInTopLevel`,
+`variant` и `pointsOfInterest` читатель не разбирает вовсе, поэтому выбор сцен
+по ним невозможен. Запись закрывает вопрос о схеме каталога и модели, но не
+закрывает U-09: сетевой обмен, длительности, переходы и DRM не проверены.
+
+**Статус:** схема каталога и модель — подтверждено по артефактам сборок;
+адрес и переопределения — признак (строка в бинарнике, сеть не снималась);
+FairPlay и композиции — признак (имена, строки журнала и права, без прогона).
+
 ## Неизвестные данные по направлениям
 
 | ID | Область | Вопрос | Что нужно для проверки |
@@ -248,7 +438,7 @@
 | U-06 | Companion | Объявление `_companion-link._tcp`, OPACK, состояние pair-verify, ограничения пульта и взаимодействие с MRP. | Независимые векторы и устройства; имя сервиса само не раскрывает формат. |
 | U-07 | AirDrop | Обнаружение, согласие, каналы, аутентификация и передача файлов. | Отдельный профиль и сценарии отправки/приёма; не считать AirDrop частью AirPlay. См. R-13. |
 | U-08 | Clipboard/Handoff | Обнаружение соседнего устройства, типы/запрос данных буфера, срок жизни, доступ и ограничения iOS. | Тесты пользовательского согласия и различных состояний приложения; совместимость с Windows пока не доказана. См. R-14, R-15. |
-| U-09 | Aerial | Схема каталога, соответствие asset/category/URL, локализация, shuffle, cache и переходы; видео и отдельные анимации рассматривать раздельно. | Проверить модель данных, каталог и воспроизведение; не утверждать DRM по одному имени службы. |
+| U-09 | Aerial | Сетевой обмен каталога, длительности сцен, переходы, выбор между вариантами и совместимость с защищённым медиа. Схема каталога macOS и модель tvOS разобраны. | Проверить скачанный манифест против встроенного, снять длительности и переходы, подтвердить или снять признак FairPlay. См. R-16, R-17, R-18; не утверждать DRM по одному имени службы. |
 | U-10 | Windows | Раздельные устройства аудио/видео, таймстемпы, выбор сетевого интерфейса, переносимость библиотек и длительные сессии. | Тестовая матрица ОС/сети/кодеков, деградация сети и несколько устройств. |
 
 ## Минимальный формат новой записи
@@ -270,8 +460,8 @@
 | D-03 | iOS 27.2 / 24B119 | В `pasted` присутствуют имена операций `ContinuityPasteboard` и сообщения о запросе типов и данных удалённого буфера. | Формат межустройственного запроса, правила доступа, активация в фоне и совместимость со сторонним узлом. Локальный идентификатор не является сетевым endpoint. Уточнено в R-14. |
 | D-04 | macOS 27.2 / 26B123 | `mediaremoted` настроен на локальные службы `com.apple.mediaremoted.xpc`, `com.apple.mediacontrol.xpc` и уведомления изменения громкости DACP/AirPlay. | Сопоставление этих локальных событий с MRP/DACP-командами на сети и конкретными состояниями воспроизведения. |
 | D-05 | tvOS 27.2 / 24K122 | В `rapportd` присутствуют `_companion-link._tcp` и имена операций PairVerify. | Точное объявление TXT, версия OPACK, порядок сообщений и условия авторизации; наличие имён не доказывает успешное сопряжение. |
-| D-06 | tvOS 27.2 / 24K122 | В модели Aerial встречаются сущности `Asset`, `Category`, `Subcategory`, `User` и имена `remoteURLs`, `pointsOfInterest`, `includeInShuffle`, `playOrder`, `previewImageURL`. | Тип каждого поля, связи, необязательность, версии миграции и соответствие внешнему каталогу. |
-| D-07 | macOS 27.2 / 26B123 | Компонент Aerial содержит имена `AerialAssetManifestManager`, `AerialBackgroundDownloadPolicy`, `AerialManifestURLOverride`, `RemoteThumbnailItem` и `ShuffleItemLoader`. | Реальная схема и адрес каталога, алгоритм выбора, политика кэша, длительности сцен и типы переходов. |
+| D-06 | tvOS 27.2 / 24K122 | В модели Aerial встречаются сущности `Asset`, `Category`, `Subcategory`, `User` и имена `remoteURLs`, `pointsOfInterest`, `includeInShuffle`, `playOrder`, `previewImageURL`. Разобрано в R-17: типы полей, отсутствие связей, история v2…v6; формат каталога — в R-16. | Смысл объявленных как `NSUUID` полей `pointsOfInterest` и `remoteURLs`, их соответствие JSON и то, используется ли v6 на устройстве. |
+| D-07 | macOS 27.2 / 26B123 | Компонент Aerial содержит имена `AerialAssetManifestManager`, `AerialBackgroundDownloadPolicy`, `AerialManifestURLOverride`, `RemoteThumbnailItem` и `ShuffleItemLoader`. Схема, адрес каталога, шаги выбора и политика кэша разобраны в R-16 и R-18. | Длительности сцен, типы переходов и то, какой из путей выбора включается на практике. |
 | D-08 | iOS 27.2 / 24B119 | Имеются компоненты `airplayd`, `sharingd`, `rapportd`, `companiond`, `mediaremoted`, `pasted`, `clocksyncd` и `fairplayd.H2`. | Распределение обязанностей между ними и библиотеками, конкретные сценарии отправителя и границы использования защищённого контента. |
 
 ### Как пополнять
