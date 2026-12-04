@@ -100,10 +100,8 @@
 
 ## Планы и отчёты о работах
 
-- [30 задач агенту — 28 ноября 2026](AGENT-BATCH-20261128.md)
 - [`agent/integration`: что здесь лежит и что нет](AGENT-INTEGRATION-20261127.md)
 - [AGENT-PLAN-AP12-20261112 — v12](AGENT-PLAN-AP12-20261112-v12.md)
-- [30 проверок main по референсам — 28 ноября 2026](AGENT-REFERENCE-AUDIT-20261128.md)
 - [Задачи агентов ядра AirPlay](AGENT-TASKS.md)
 - [Проверка ветки discovery-profile-select — 26 ноября 2026](BRANCH-INTEGRATION-20261126.md)
 - [Branch integration and plan v12](BRANCH-PLAN-V12-AUDIT-20261125.md)

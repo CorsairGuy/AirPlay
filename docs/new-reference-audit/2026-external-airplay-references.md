@@ -2,13 +2,13 @@
 
 Актуальность: это дополнение к репозиторию, а не замена локальным реестрам.
 Основная карта уже внутри проекта:
-- [REFERENCE-AUDIT-20261125.md](../docs/REFERENCE-AUDIT-20261125.md)
-- [AIRPLAY-WIRE-SPEC.md](../docs/AIRPLAY-WIRE-SPEC.md)
-- [FAIRPLAY-V2.md](../docs/FAIRPLAY-V2.md)
-- [STATUS.md](../docs/STATUS.md)
-- [PROTOCOL.md](../docs/PROTOCOL.md)
-- [SESSION_PROFILES.md](../docs/SESSION_PROFILES.md)
-- [CONTINUOUS_RELAY.md](../docs/CONTINUOUS_RELAY.md)
+- [REFERENCE-AUDIT-20261125.md](../REFERENCE-AUDIT-20261125.md)
+- [AIRPLAY-WIRE-SPEC.md](../AIRPLAY-WIRE-SPEC.md)
+- [FAIRPLAY-V2.md](../FAIRPLAY-V2.md)
+- [STATUS.md](../STATUS.md)
+- [PROTOCOL.md](../PROTOCOL.md)
+- [SESSION_PROFILES.md](../SESSION_PROFILES.md)
+- [CONTINUOUS_RELAY.md](../CONTINUOUS_RELAY.md)
 
 Цель этого файла — зафиксировать то, что отсортировал свежий внешний поиск,
 и выделить то, что меняет смысл по сравнению с текущим срезом реестра.

@@ -78,21 +78,7 @@
 
 ## Символы модельного реестра
 
-Ниже — символы, указанные для моделей в системном реестре iOS 27.2 или у их родительского типа. Для маршрута `at=4` ветвь Mac передаёт `modelID` в разрешение символа одиночного устройства. Файлы ниже — SVG соответствующих имён без подложки. Таблица **не утверждает**, что именно этот вариант всегда показан: разрешение может учитывать варианты символа, состав маршрута и путь фотореалистичного изображения.
-
-| `model` | Имя в реестре → актуальное имя | Системный вариант |
-|---|---|---|
-| `AudioAccessory5,1` | `homepodmini` → `homepod.mini` | [SVG](picker-symbols-svg/homepod.mini.fill.svg) |
-| `Device1,8218` | `beats.pill.fill` | [SVG](picker-symbols-svg/beats.pill.fill.svg) |
-| `iPhone1,2` | `iphone.gen1` | [SVG](picker-symbols-svg/iphone.gen1.svg) |
-| `iPhone15,2` | `iphone.gen3` | [SVG](picker-symbols-svg/iphone.gen3.svg) |
-| `iPad1,1` | `ipad.homebutton` → `ipad.gen1` | [SVG](picker-symbols-svg/ipad.gen1.svg) |
-| `iPod2,1` | `ipodtouch` → `ipod.touch` | [SVG](picker-symbols-svg/ipod.touch.svg) |
-| `Mac16,10`, `Mac16,11` | `macmini.gen3.fill` | [SVG](picker-symbols-svg/macmini.gen3.fill.svg) |
-| `Watch1,1` | `applewatch` | [SVG](picker-symbols-svg/applewatch.svg) |
-| `RealityDevice14,1` | `visionpro` → `vision.pro` | [SVG](picker-symbols-svg/vision.pro.svg) |
-
-Исходные SVG без подложки находятся в каталоге `picker-symbols-svg`. Для остальных моделей из каталога прямое соответствие имени пока не установлено: отсутствие строки в таблице не означает отсутствие символа.
+Таблица моделей, вариантов и SVG приведена в [каталоге символов](CATALOG.md#символы-модельного-реестра).
 
 ## Что ещё не установлено
 
