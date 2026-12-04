@@ -566,13 +566,23 @@ impl Media {
     pub fn handle(&mut self, req: &Request) -> Option<Response> {
         let ok = || Response::to(req, 200);
         Some(match (req.method.as_str(), req.path()) {
-            ("POST", "/fp-setup") => match self.fairplay.handle(&req.body) {
-                Ok(body) => ok().with_body(OCTETS, body),
-                Err(e) => {
-                    warn!("fp-setup: {e}");
-                    Response::to(req, 400)
+            ("POST", "/fp-setup") => {
+                if req.body.len() >= 16 {
+                    info!(
+                        version = req.body[4],
+                        mode = req.body[14],
+                        len = req.body.len(),
+                        "fp-setup"
+                    );
                 }
-            },
+                match self.fairplay.handle(&req.body) {
+                    Ok(body) => ok().with_body(OCTETS, body),
+                    Err(e) => {
+                        warn!("fp-setup: {e}");
+                        Response::to(req, 400)
+                    }
+                }
+            }
             ("POST", "/fp-setup2") => {
                 // FairPlay Streaming v2 is a refusal, not a fake
                 // handshake: 421 tells the client this variant is not
@@ -1543,13 +1553,23 @@ impl Media {
         };
         let listener = audio_stream::bind_tcp().map_err(|e| format!("видеосокет: {e}"))?;
         let port = listener.local_addr().map_err(|e| e.to_string())?.port();
-        info!(id, port, "видеопоток");
+        info!(
+            id,
+            port,
+            cipher = if authenticated.is_some() {
+                "hap-chacha20-poly1305"
+            } else {
+                "aes-128-ctr"
+            },
+            hap_shared = self.shared.is_some(),
+            legacy_shared = self.legacy_shared.is_some(),
+            "видеопоток"
+        );
         let info = mirror::StreamInfo {
             time: self.time_source(),
         };
         let sink = factory.open(&info);
         if let Some(key) = authenticated {
-            info!("video cipher: HAP-derived ChaCha20-Poly1305");
             self.tasks.push(tokio::spawn(mirror::receive_authenticated(
                 listener, key, sink,
             )));

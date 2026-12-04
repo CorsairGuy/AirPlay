@@ -223,3 +223,33 @@ A test with `at` omitted was still reported slow by the user, and a test with up
 The fast mask and `at` were selected in a temporary diagnostic receiver, not added as a Windows application profile to the kernel. The library already represents features in `DeviceInfo`; the application/profile boundary and a supported way to configure accessory type remain to be implemented and verified. Real LG advertises MFi-related capabilities, so copying its complete mask is not implied by this successful experiment.
 
 Follow-up: `0x527FFEE6,0x8300` (bit 47 retained, bit 48 cleared) produced immediate video; `0x527FFEE6,0x10300` (bit 48 retained, bit 47 cleared) restored the approximately eight-second delay. Two additional starts after an iPhone Wi-Fi reset were reported successful, with the TV icon. This isolates bit 48 as the trigger for the tested profile; it does not explain iPhone's internal waiting behavior.
+
+## NAL length in mirror video: code fact and Mac hypothesis (2026-12-04)
+
+The H.264 stream record (`avcC`) declares the width of each NAL length field in
+its `lengthSizeMinusOne` bits; H.265 declares the same in `hvcC`. The receiver
+previously replaced every four-byte field with an Annex B start code, regardless
+of that declaration. That is correct only for senders using four-byte lengths.
+The current code parses both raw `avcC`/`hvcC` records and their boxes inside
+`avc1`/`avc3`/`hvc1` sample descriptions, stores the declared size, and rejects
+zero, truncated, or out-of-buffer lengths instead of silently corrupting the
+frame.
+
+**Confirmed by code and tests:** two-byte and four-byte lengths convert
+correctly; a truncated length is rejected; an `avcC` inside a sample
+description is accepted. **Not confirmed by a live sender:** whether the tested
+MacBook session actually declares two-byte lengths. The previous session's
+config record was 39 bytes and the iPhone's was 37, but bytes were not retained,
+so the declaration was not observed. The next Mac run must be checked against
+this log line before the black-frame cause is treated as proven.
+
+The receiver now logs, without frame or key content:
+
+- `fp-setup` version, mode and request length;
+- video stream id, TCP port, cipher path (`hap-chacha20-poly1305` or
+  `aes-128-ctr`), and whether HAP/legacy shared secrets exist;
+- codec, config length, profile, level, declared NAL length and parameter-set
+  count.
+
+These fields distinguish a framing mismatch from a key/decryption mismatch.
+They do not contain desktop pixels, keys or pairing secrets.

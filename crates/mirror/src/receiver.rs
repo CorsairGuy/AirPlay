@@ -134,7 +134,22 @@ async fn receive_stream(
                 } else {
                     Codec::H264
                 };
-                info!(?codec, len = payload.len(), "параметры видео");
+                match crate::config_info(codec, &payload) {
+                    Some(config) => info!(
+                        ?codec,
+                        len = payload.len(),
+                        profile = config.profile,
+                        level = config.level,
+                        nal_length_size = config.nal_length_size,
+                        parameter_sets = config.parameter_sets,
+                        "параметры видео"
+                    ),
+                    None => warn!(
+                        ?codec,
+                        len = payload.len(),
+                        "параметры видео не разобраны"
+                    ),
+                }
                 sink.config(codec, &payload);
             }
             other => debug!(?other, len = payload.len(), "видеопакет"),
