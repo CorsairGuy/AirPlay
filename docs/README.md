@@ -18,7 +18,7 @@
 
 ## Возможности
 
-- Аудио: [AP2 RX](AUDIO-RECEIVE-20261125.md), [AP1 RX](RAOP-RX-20261125.md), [AP1 TX](AIRPLAY1-TX-20261125.md), [buffered TX](BUFFERED-TX.md), [кодеки](AUDIO-CODEC-MATRIX.md), [multichannel](MULTICHANNEL-20261125.md).
+- Аудио: [AP2 RX](AUDIO-RECEIVE-20261125.md), [AP1 RX](RAOP-RX-20261125.md), [AP1 TX](AIRPLAY1-TX-20261125.md), [buffered TX](BUFFERED-TX.md), [кодеки](AUDIO-RECEIVE-20261125.md#codec-matrix-20261125), [multichannel](AUDIO-RECEIVE-20261125.md#multichannel-20261125).
 - Видео: [mirroring TX](MIRROR-TX-20261125.md), [fanout](MIRROR-FANOUT-20261125.md), [исследование](MIRRORING-AIRPLAY2-RESEARCH.md), [фото](PHOTO-PROFILE-PHASE8-20261125.md), [Windows TV](WINDOWS-TV.md).
 - Управление: [MRP](MRP-CARD-PHASE6-20261125.md), [Companion](COMPANION-REMOTE-20261125.md), [touch](COMPANION-REMOTE-20261125.md#companion-touch), [доверие](ROUTE_AUTHORIZATION.md).
 - Устройства и группы: [профили](DEVICE-PROFILES-20261125.md), [discovery](DISCOVERY-PROFILES-20261125.md), [continuous relay](CONTINUOUS_RELAY.md), [эксперименты групп](GROUP-BUTTON-EXPERIMENTS.md).

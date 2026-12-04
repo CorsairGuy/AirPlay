@@ -37,13 +37,13 @@
 
 - [Независимые SDP-векторы AirPlay 1 (остаток P1 TX)](AIRPLAY1-TX-20261125.md#sdp-vectors)
 - [Отправка аудио: AirPlay 1, задержка и метаданные](AIRPLAY1-TX-20261125.md)
-- [Матрица аудиокодеков AirPlay — 25 ноября 2026](AUDIO-CODEC-MATRIX.md)
-- [Приём звука AirPlay 2: realtime и buffered](AUDIO-RECEIVE-20261125.md)
+- [Матрица аудиокодеков AirPlay — 25 ноября 2026](AUDIO-RECEIVE-20261125.md#codec-matrix-20261125)
+- [Аудио AirPlay: приём, кодеки и потери RTP](AUDIO-RECEIVE-20261125.md)
 - [Hardware audio rate estimator](AUDIO_RATE_ESTIMATOR.md)
 - [Buffered audio TX: транспорт, соединение, сессия и CLI](BUFFERED-TX.md)
-- [Многоканальный звук приёмника](MULTICHANNEL-20261125.md)
+- [Многоканальный звук приёмника](AUDIO-RECEIVE-20261125.md#multichannel-20261125)
 - [RAOP-приёмник (AirPlay 1): ANNOUNCE → SETUP → RECORD](RAOP-RX-20261125.md)
-- [Потери и восстановление RTP — сценарий S13](RTP-LOSS-S13-20261125.md)
+- [Потери и восстановление RTP — сценарий S13](AUDIO-RECEIVE-20261125.md#rtp-loss-20261125)
 - [Выбор и ограничение задержки аудио](AIRPLAY1-TX-20261125.md#tx-latency)
 - [Метаданные трека в sender-пути](AIRPLAY1-TX-20261125.md#tx-metadata)
 
@@ -74,8 +74,8 @@
 - [PICKER-DEVICE-CLASSES.md](PICKER-DEVICE-CLASSES.md)
 - [Независимые PTP-векторы: Signaling/TLV, Announce, Delay_Req](PTP-WIRE-VECTORS-20261126.md)
 - [Relay process IPC v1 (candidate)](RELAY_IPC.md)
-- [Переподключение и смена сети — S3, S4, S6](RECONNECT-S3-S4-S6-20261125.md)
-- [Политика владения сессией приёмника](SESSION-OWNERSHIP-20261125.md)
+- [Переподключение и смена сети — S3, S4, S6](SESSION_PROFILES.md#reconnect-20261125)
+- [Политика владения сессией приёмника](SESSION_PROFILES.md#session-ownership-20261125)
 
 ## Управление и сопряжение
 
