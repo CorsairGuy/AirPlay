@@ -94,7 +94,7 @@ sequenceDiagram
     C->>R: SETUP streams=[{type:103, shk, audioBufferSize}]
     R-->>C: dataPort (TCP), controlPort
     C->>R: RECORD
-    C->>R: TCP [len u16, включая 2 байта][ADTS...]
+    C->>R: TCP [len u16, включая 2 байта][RTP и защищённая нагрузка]
     C->>R: FLUSHBUFFERED flushFromTS/UntilTS
     C->>R: TEARDOWN
 ```
@@ -222,7 +222,7 @@ sequenceDiagram
     S->>M: Delay_Req
     M->>S: Delay_Resp
     S->>S: offset, якорь
-    Note over M,S: 125 мс Sync, 1 с Announce
+    Note over M,S: Пример профиля ядра: 125 мс Sync, 1 с Announce
 ```
 
 ## 12.13. Потеря и восстановление

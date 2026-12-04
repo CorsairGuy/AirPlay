@@ -75,7 +75,7 @@ legacy RAOP, realtime AP2, buffered AP2, mirroring, HLS.
 
 - `type=96`;
 - `shk` — 32-байтный ключ потока;
-- `audioFormat` — идентификатор формата;
+- `audioFormat` — битовая маска формата;
 - `sampleRate`, `channels` — параметры;
 - `latencyMin` — минимальная задержка, если задана;
 - `controlPort` — порт RTCP, если задан.
@@ -98,7 +98,7 @@ legacy RAOP, realtime AP2, buffered AP2, mirroring, HLS.
 
 - `type=103`;
 - `shk` — 32 байта;
-- `audioFormat` — обычно AAC-LC/ADTS;
+- `audioFormat` — битовая маска согласованного формата;
 - `audioBufferSize` — размер буфера.
 
 Ответ:
@@ -110,9 +110,11 @@ legacy RAOP, realtime AP2, buffered AP2, mirroring, HLS.
 
 **Достоверный источник.** Buffered-поток идёт по TCP. Кадр начинается с
 16-битной длины в big-endian; длина включает сами два байта длины. Затем
-идёт полезная нагрузка. Для AAC это ADTS-кадры. В отличие от realtime,
-здесь нет RTP-заголовка на каждом кадре; длины и границы кадров задаёт
-транспорт.
+идёт аудиопакет. В реализованном профиле он содержит RTP-заголовок и
+защищённую полезную нагрузку; после расшифрования формат данных зависит
+от кодека. ADTS может использоваться для входного AAC, но нельзя считать
+его обязательной сетевой оболочкой всех потоков 103. Совместимость каждого
+варианта следует проверять с конкретным устройством.
 
 ### Видео 110
 
@@ -129,8 +131,8 @@ legacy RAOP, realtime AP2, buffered AP2, mirroring, HLS.
 
 Поля запроса: `type=130`, `seed` (если есть). Ответ: `type=130`, `dataPort`.
 
-**Достоверный источник.** Внутри TCP-потока идут 32-байтные транспортные
-кадры MRP; полезная нагрузка зашифрована ключами, выведенными из общего
+**Достоверный источник.** Внутри TCP-потока идут транспортные кадры MRP с
+32-байтным заголовком и телом переменной длины; данные защищены ключами, выведенными из общего
 секрета HAP. MRP не имеет собственного TLS. Подробности — в
 `09-CONTROL-COMPANION.md`.
 
@@ -152,7 +154,7 @@ legacy RAOP, realtime AP2, buffered AP2, mirroring, HLS.
 | --- | --- | --- |
 | `rtpTime` | integer | RTP-метка начала воспроизведения, 32 бита. |
 | `networkTimeSecs` | integer | Секунды сетевого времени. |
-| `networkTimeFrac` | integer | Дробная часть в единицах 1/2^32. |
+| `networkTimeFrac` | integer | 64-битная дробная часть секунды в единицах 1/2^64. |
 | `networkTimeTimelineID` | integer | Идентификатор временной шкалы. |
 | `rate` | real/integer | `0` — пауза, `1` — воспроизведение. |
 
@@ -272,12 +274,13 @@ a=aesiv:<base64>
 `SETUP` использует заголовок `Transport`, а не plist:
 
 ```text
-Transport: RTP/AVP/UDP;unicast;interleaved=0-1;mode=record;control_port=6001;timing_port=6002
+Transport: RTP/AVP/UDP;unicast;mode=record;control_port=6001;timing_port=6002
 ```
 
 Ответ содержит `Session` и `Transport` с фактическими портами. **Достоверный
-источник.** `interleaved` относится к TCP-варианту; для UDP порты
-передаются в `Transport`. Ядро поддерживает открытый PCM/ALAC/AAC.
+источник.** Для UDP порты передаются в `Transport`; параметр `interleaved`
+может встречаться и в примерах запросов, поэтому сам по себе не доказывает
+транспорт TCP. Ядро поддерживает открытый PCM/ALAC/AAC.
 
 ### RECORD, FLUSH, TEARDOWN
 
