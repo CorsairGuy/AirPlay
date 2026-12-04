@@ -26,9 +26,9 @@
 | `rapportd` | есть | есть | не проверен | есть |
 | `sharingd` | есть | есть | есть | есть |
 | `AirPlayReceiver` / `Sender` / `Support` | есть | есть | есть | есть |
-| `AirPlayReceiverKit` / `SenderKit` | есть | `ReceiverKit` нет, `SenderKit` есть | `ReceiverKit` нет | есть |
+| `AirPlayReceiverKit` / `SenderKit` | есть | `ReceiverKit` нет, `SenderKit` есть | `ReceiverKit` есть (без `CFBundleVersion`), `SenderKit` есть | есть |
 | `AirPlayRoutePrediction` | есть | есть | есть | есть |
-| Версия фреймворков | `1005.13.1.1` | не проверена | `1005.13.2.2` | `1005.13.1` |
+| Версия фреймворков | `1005.13.1.1` | `1005.13.2.2` | `1005.13.2.2` | `1005.13.1` |
 | FeatureFlags `AirPlay.plist` | 55 ключей | 63 ключа | 63 ключа (файл побайтно равен tvOS) | 59 ключей |
 
 Таблица флагов HomePod и Apple TV совпадает побайтно: это одна и та же таблица.
@@ -211,16 +211,28 @@ factors `AirPlaySupport.framework/Trial/default_factors_CORE_MEDIA_AIRPLAY_STORE
 | `AirPlayReceiver` | приёмник: RTSP-обработчики (`_airplayReqProcessor_*`), `/fp-setup`, `/fp-setup2`, FPS/PIC, HLS-приём, RAOP |
 | `AirPlaySender` | отправка: обнаружение, выбор маршрута, установка сессии |
 | `AirPlaySupport` | общие хелперы: keychain/идентичность, crypto, discovery, Trial-факторы |
-| `AirPlayReceiverKit` | интеграция приёмника с системным UI/AVKit (нет на tvOS/HomePod) |
+| `AirPlayReceiverKit` | интеграция приёмника с системным UI/AVKit (нет на tvOS; на HomePod без `CFBundleVersion`) |
 | `AirPlaySenderKit` | интеграция отправки с системным UI |
 | `AirPlayRoutePrediction` | предсказание маршрута (частота/время использования) |
 | `AirPlayHalogen` (только HomePod) | HAL-плагин аудио: устройства вывода для системы |
+
+### 5.1. Версии фреймворков
+
+Значения `CFBundleVersion` проверены и достоверны.
+
+| Фреймворк | tvOS 27.2 (24K122) | HomePod 27.2 (24K122) |
+| --- | --- | --- |
+| `AirPlayReceiver` | `1005.13.2.2` | `1005.13.2.2` |
+| `AirPlaySender` | `1005.13.2.2` | `1005.13.2.2` |
+| `AirPlaySupport` | `1005.13.2.2` | `1005.13.2.2` |
+| `AirPlayReceiverKit` | фреймворка нет | ключа нет (`CFBundleShortVersionString` — `1.0`) |
+| `AirPlaySenderKit` | `1` | `1` |
+| `AirPlayRoutePrediction` | `1` | `1` |
 
 ## 6. Пробелы и как добрать
 
 | Пробел | Почему | Как добрать |
 | --- | --- | --- |
-| Версии фреймворков tvOS | не проверена (HomePod — `1005.13.2.2`) | проверить на tvOS |
 | `airplayd` на macOS | живёт в dyld-кэше | разобрать `dyld_shared_cache` |
 | Плагины `AirPlayReceiver` | известны только имена селекторов | раскладки — по строкам |
 | Проверка флагов в рантайме | статика не показывает реальное значение | `defaults read`/`ffctl` на живом устройстве |
