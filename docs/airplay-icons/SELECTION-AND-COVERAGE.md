@@ -72,27 +72,27 @@
 
 Промежуточный подтип AVRouting нельзя без преобразования подставлять в эту таблицу MediaRemote: `MRAVOutputDeviceSubtypeFromAVSubtype` преобразует значения 1–19 в те же числа, но 20→21, 21→22, 22→31, 23→0, 24→33, 25→27 и 26→26; прочие значения дают 0. Например, `at=7` классифицируется как Fig-подтип домашнего аксессуара, преобразуемый в AV-подтип 21 и MediaRemote-подтип 22.
 
-Ветка разрешения символа по типу использует `speaker.wave.2.fill` при ошибке разрешения или пустом результате. Файлы этого символа: [50×39](picker-symbols/speaker.wave.2.fill.svg-7105584bf6d34517.png), [56×44](picker-symbols/speaker.wave.2.fill.svg-0e98b11d36c01ae8.png), [66×52](picker-symbols/speaker.wave.2.fill.svg-90ecef7bfa3f0e03.png). Это запасной результат данного метода; условия появления его в конкретном виде пикера ещё требуют проверки.
+Ветка разрешения символа по типу использует `speaker.wave.2.fill` при ошибке разрешения или пустом результате. Файл символа: [SVG без подложки](picker-symbols-svg/speaker.wave.2.fill.svg). Это запасной результат данного метода; условия появления его в конкретном виде пикера ещё требуют проверки.
 
 Для фотореалистичного изображения `MRUAssetManager` получает у выходного устройства `modelID` и `deviceEnclosureColor`. В методе поиска изображения модель, содержащая `AudioAccessory`, направляется в один путь с именем `ProxCard_Setup`; остальные модели — в `MRUProductKit`. Это разные пути получения ресурсов, но данной информации пока недостаточно, чтобы сопоставить все модельные строки с файлами.
 
 ## Символы модельного реестра
 
-Ниже — символы, указанные для моделей в системном реестре iOS 27.2 или у их родительского типа. Для маршрута `at=4` ветвь Mac передаёт `modelID` в разрешение символа одиночного устройства. Файлы ниже — системные растровые варианты соответствующих имён. Таблица **не утверждает**, что именно этот вариант всегда показан: разрешение может учитывать варианты символа, состав маршрута и путь фотореалистичного изображения.
+Ниже — символы, указанные для моделей в системном реестре iOS 27.2 или у их родительского типа. Для маршрута `at=4` ветвь Mac передаёт `modelID` в разрешение символа одиночного устройства. Файлы ниже — SVG соответствующих имён без подложки. Таблица **не утверждает**, что именно этот вариант всегда показан: разрешение может учитывать варианты символа, состав маршрута и путь фотореалистичного изображения.
 
 | `model` | Имя в реестре → актуальное имя | Системный вариант |
 |---|---|---|
-| `AudioAccessory5,1` | `homepodmini` → `homepod.mini` | [PNG](picker-symbols/homepod.mini.fill.svg-3c13b8d3851f3e54.png) |
-| `Device1,8218` | `beats.pill.fill` | [PNG](picker-symbols/beats.pill.fill.svg-f26e12bd61fd06a0.png) |
-| `iPhone1,2` | `iphone.gen1` | [PNG](picker-symbols/iphone.gen1.svg-e2f9e48573e4e922.png) |
-| `iPhone15,2` | `iphone.gen3` | [PNG](picker-symbols/iphone.gen3.svg-632dce284d65ad05.png) |
-| `iPad1,1` | `ipad.homebutton` → `ipad.gen1` | [PNG](picker-symbols/ipad.gen1.svg-061ba54a53fadc3d.png) |
-| `iPod2,1` | `ipodtouch` → `ipod.touch` | [PNG](picker-symbols/ipod.touch.svg-81cd598890f6f983.png) |
-| `Mac16,10`, `Mac16,11` | `macmini.gen3.fill` | [PNG](picker-symbols/macmini.gen3.fill.svg-4dabf57e44206281.png) |
-| `Watch1,1` | `applewatch` | [PNG](picker-symbols/applewatch.svg-52ff99654f9a7f90.png) |
-| `RealityDevice14,1` | `visionpro` → `vision.pro` | [PNG](picker-symbols/vision.pro.svg-ff0708d94929f260.png) |
+| `AudioAccessory5,1` | `homepodmini` → `homepod.mini` | [SVG](picker-symbols-svg/homepod.mini.fill.svg) |
+| `Device1,8218` | `beats.pill.fill` | [SVG](picker-symbols-svg/beats.pill.fill.svg) |
+| `iPhone1,2` | `iphone.gen1` | [SVG](picker-symbols-svg/iphone.gen1.svg) |
+| `iPhone15,2` | `iphone.gen3` | [SVG](picker-symbols-svg/iphone.gen3.svg) |
+| `iPad1,1` | `ipad.homebutton` → `ipad.gen1` | [SVG](picker-symbols-svg/ipad.gen1.svg) |
+| `iPod2,1` | `ipodtouch` → `ipod.touch` | [SVG](picker-symbols-svg/ipod.touch.svg) |
+| `Mac16,10`, `Mac16,11` | `macmini.gen3.fill` | [SVG](picker-symbols-svg/macmini.gen3.fill.svg) |
+| `Watch1,1` | `applewatch` | [SVG](picker-symbols-svg/applewatch.svg) |
+| `RealityDevice14,1` | `visionpro` → `vision.pro` | [SVG](picker-symbols-svg/vision.pro.svg) |
 
-В каталоге `picker-symbols` для каждого имени сохранены три варианта масштаба 3. Для остальных моделей из каталога прямое соответствие имени пока не установлено: отсутствие строки в таблице не означает отсутствие символа.
+Исходные SVG без подложки находятся в каталоге `picker-symbols-svg`. Для остальных моделей из каталога прямое соответствие имени пока не установлено: отсутствие строки в таблице не означает отсутствие символа.
 
 ## Что ещё не установлено
 
