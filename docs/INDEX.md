@@ -35,8 +35,8 @@
 
 ## Аудио и кодеки
 
-- [Независимые SDP-векторы AirPlay 1 (остаток P1 TX)](AIRPLAY1-SDP-VECTORS-20261126.md)
-- [AirPlay 1 (RAOP) sender profile](AIRPLAY1-TX-20261125.md)
+- [Независимые SDP-векторы AirPlay 1 (остаток P1 TX)](AIRPLAY1-TX-20261125.md#sdp-vectors)
+- [Отправка аудио: AirPlay 1, задержка и метаданные](AIRPLAY1-TX-20261125.md)
 - [Матрица аудиокодеков AirPlay — 25 ноября 2026](AUDIO-CODEC-MATRIX.md)
 - [Приём звука AirPlay 2: realtime и buffered](AUDIO-RECEIVE-20261125.md)
 - [Hardware audio rate estimator](AUDIO_RATE_ESTIMATOR.md)
@@ -44,15 +44,15 @@
 - [Многоканальный звук приёмника](MULTICHANNEL-20261125.md)
 - [RAOP-приёмник (AirPlay 1): ANNOUNCE → SETUP → RECORD](RAOP-RX-20261125.md)
 - [Потери и восстановление RTP — сценарий S13](RTP-LOSS-S13-20261125.md)
-- [Выбор и ограничение задержки аудио](TX-LATENCY-20261125.md)
-- [Метаданные трека в sender-пути](TX-METADATA-20261125.md)
+- [Выбор и ограничение задержки аудио](AIRPLAY1-TX-20261125.md#tx-latency)
+- [Метаданные трека в sender-пути](AIRPLAY1-TX-20261125.md#tx-metadata)
 
 ## Видео, фото и платформы
 
 - [Расширенный экран Mac через AirPlay — 25.11.2026](EXTENDED-DISPLAY-20261125.md)
 - [HLS: переходы между сегментами и восстановление](HLS-SEGMENTS-20261126.md)
 - [Несколько потребителей зеркалирования — 25 ноября 2026](MIRROR-FANOUT-20261125.md)
-- [Mirroring TX: очистка после частичного SETUP](MIRROR-PARTIAL-SETUP-20261126.md)
+- [Mirroring TX: очистка после частичного SETUP](MIRROR-TX-20261125.md#partial-setup-20261126)
 - [Отправка зеркалирования AirPlay (TX) — 25.11.2026](MIRROR-TX-20261125.md)
 - [Фото через AirPlay — фаза 8](PHOTO-PROFILE-PHASE8-20261125.md)
 - [Windows TV receiver candidate](WINDOWS-TV.md)
@@ -81,10 +81,10 @@
 
 - [Partial card updates and cached artwork](CARD_UPDATES.md)
 - [Companion Link: пульт и клавиатура — 25 ноября 2026](COMPANION-REMOTE-20261125.md)
-- [Companion: жизненный цикл сессии и сбои соединения](COMPANION-SESSION-20261126.md)
-- [Companion: тачпад `_hidT` — 25 ноября 2026](COMPANION-TOUCH-20261125.md)
+- [Companion: жизненный цикл сессии и сбои соединения](COMPANION-REMOTE-20261125.md#companion-session)
+- [Companion: тачпад `_hidT` — 25 ноября 2026](COMPANION-REMOTE-20261125.md#companion-touch)
 - [Карточка воспроизведения и MRP — фаза 6](MRP-CARD-PHASE6-20261125.md)
-- [Независимые wire-векторы MRP](MRP-WIRE-VECTORS-20261126.md)
+- [Независимые wire-векторы MRP](MRP-PROTOCOL-COMPLETE-20261203.md#wire-vectors-20261126)
 - [Импорт identity/pairing и маркер авто-парирования (G2)](PAIRING-IMPORT-20261126.md)
 - [Обратные команды с пульта](REMOTE-CONTROL-20261125.md)
 - [Авторизация выбранного устройства](ROUTE_AUTHORIZATION.md)

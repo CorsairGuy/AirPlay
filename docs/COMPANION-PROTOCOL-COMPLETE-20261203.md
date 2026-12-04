@@ -205,5 +205,4 @@ HID/тач/медиа-команды, `_sessionStop`. Не проверено: `
 - `crates/companion/src/auth.rs` — pair-verify, TLV, ключи;
 - `crates/companion/src/session.rs` — конверт, `_x`-корреляция, таймауты;
 - `crates/companion/src/commands.rs` — все идентификаторы и коды;
-- `docs/COMPANION-SESSION-20261126.md`, `COMPANION-REMOTE-20261125.md`,
-  `COMPANION-TOUCH-20261125.md` — захваты и подтверждения.
+- [Companion: пульт, сессия и тачпад](COMPANION-REMOTE-20261125.md) — захваты и подтверждения.

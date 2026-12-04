@@ -98,7 +98,7 @@ plist-тела секцией `bodies` — по одному прогону ви
 
 | Чего нет | Где видно | Последствие |
 | --- | --- | --- |
-| `GET /info` перед `SETUP` | [MIRROR-PARTIAL-SETUP](MIRROR-PARTIAL-SETUP-20261126.md) | возможности и геометрия цели не читаются; поток собирается по константам профиля |
+| `GET /info` перед `SETUP` | [MIRROR-PARTIAL-SETUP](MIRROR-TX-20261125.md#partial-setup-20261126) | возможности и геометрия цели не читаются; поток собирается по константам профиля |
 | `X-Apple-ProtocolVersion`, `User-Agent` | `services/media/src/tx/mirror.rs` вставляет только `CSeq` | нет версионного контекста в запросе |
 | `featuresEx` / `hasUDPMirroringSupport` | `featuresEx` и `fex` **отправляются** в `/info` и TXT (`crates/device`), но у собеседника не читаются; `hasUDPMirroringSupport` не формируется вовсе | расхождение «объявляем, но не разбираем»; заявленный UDP-mirroring невозможен |
 | legacy `Apple-Challenge`/`Response` | отсутствует | профиль ограничен HAP-путём |
